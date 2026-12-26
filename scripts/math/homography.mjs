@@ -142,6 +142,7 @@ export class ProjectivePlane {
   }
 
   // analytical jacobian gives true perspective foreshortening anywhere on the quad
+  // slop slop slopidy slop slop
   getLocalPixelsPerSquare(u, v) {
     if (!this.H) return this.gridSize;
     const H = this.H;
@@ -161,13 +162,13 @@ export class ProjectivePlane {
     return Math.min(Number(this.data.maxScale) || 3.5, Math.max(Number(this.data.minScale) || 0.14, raw));
   }
 
-  getFloorElevationAtUV(u, v) {
-    const base = Number(this.data.baseElevation) || 0;
-    const end = this.data.slopeEndElevation !== undefined ? Number(this.data.slopeEndElevation) : base;
-    if (Math.abs(end - base) < 1e-5) return base;
-    const t = Math.min(1, Math.max(0, this.data.slopeAxis === "u" ? u : (1 - v)));
-    return base + (end - base) * t;
-  }
+  // shortened ts
+getFloorElevationAtUV(u, v) {
+  const { baseElevation, slopeEndElevation, slopeAxis } = this.data;
+  const base = +baseElevation || 0;
+  const t = Math.min(1, Math.max(0, slopeAxis === "u" ? u : 1 - v));
+  return base + ((slopeEndElevation ?? base) - base) * t;
+}
 
   // 0 = right in camera's face, 1 = vanishing point
   getNormalizedDepth(_u, v) {
