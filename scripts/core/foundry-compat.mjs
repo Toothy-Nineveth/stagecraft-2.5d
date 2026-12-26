@@ -113,6 +113,7 @@ export async function ensureUploadDirectory(dirPath, source = "data") {
       await FP.createDirectory(source, dirPath, {});
     } catch {
       // folder probably already exists, whatever
+      // what?
     }
   }
 }
@@ -142,6 +143,7 @@ export function isTokenProne(token, tokenFlags = null) {
       if (doc.hasStatusEffect(proneId) || doc.hasStatusEffect("prone")) return true;
     } catch {
       // weird custom system threw, keep checking effects
+      // we already fixed this right
     }
   }
 
