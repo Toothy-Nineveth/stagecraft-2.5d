@@ -1,0 +1,72 @@
+{
+  "STAGECRAFT": {
+    "Title": "Stagecraft 2.5D",
+    "StudioTitle": "Stagecraft 2.5D Studio",
+    "MinimapTitle": "Stagecraft 2.5D — Tactical Minimap",
+    "Controls": {
+      "GroupTitle": "Stagecraft 2.5D Projection",
+      "OpenStudio": "Open Stagecraft 2.5D Studio",
+      "ToggleEnabled": "Toggle 2.5D Projection",
+      "EditPlanes": "Edit Perspective Floor Planes",
+      "EditMasks": "Edit Foreground Occlusion Masks",
+      "PlaceLights": "Place Plane Light Sources",
+      "OpenMinimap": "Open Tactical Minimap & Rulers"
+    },
+    "Tabs": {
+      "Planes": "Planes & Surface",
+      "Depth": "Depth & Occlusion",
+      "Lighting": "Lights & Shadows",
+      "Cutouts": "Cutouts & FX"
+    },
+    "TokenConfig": {
+      "Legend": "Stagecraft 2.5D — Paper Cutout Standee",
+      "StandeeImage": "Projection Cutout Image (Front)",
+      "StandeeImageHint": "Transparent PNG/WebP used when standing on a 2.5D projected plane. Defaults to Token image if empty.",
+      "BackImage": "Back-Facing Image (Optional)",
+      "BackImageHint": "Displayed when the character walks away toward the vanishing point.",
+      "DefaultFacing": "Artwork Faces",
+      "FacingRight": "Right",
+      "FacingLeft": "Left",
+      "ScaleMultiplier": "Cutout Scale",
+      "FootOffsetY": "Foot Baseline Anchor",
+      "PaperBorder": "Paper Cutout Border",
+      "PaperBorderColor": "Paper Edge Color",
+      "BoilLines": "Boiler Lines (Line Boil)",
+      "BoilIntensity": "Boil Line Jitter",
+      "FloatEnabled": "Floating Cut-in Animation",
+      "FloatAmplitude": "Float Amplitude (px)",
+      "FloatSpeed": "Float Speed (Hz)",
+      "FadeAnimation": "Fade-In / Fade-Out",
+      "CastShadow": "Cast Directional Shadow",
+      "CastReflection": "Cast Surface Reflection",
+      "ForceProne": "Lay Flat (Prone Override)",
+      "Inherit": "Scene Default",
+      "On": "Enabled",
+      "Off": "Disabled",
+      "FadeAuto": "Smooth Fade",
+      "FadeSlide": "Drop-In Fade",
+      "FadeNone": "Instant"
+    },
+    "DropDialog": {
+      "Title": "Drop Image onto 2.5D Stage",
+      "Subtitle": "Choose how to project this image onto the active scene:",
+      "AsBackground": "Set as Photo Background + Floor Plane",
+      "AsBackgroundDesc": "Applies the image as the scene backdrop and projects an adjustable perspective floor plane.",
+      "AsOcclusion": "Add as Foreground Occlusion PNG Cutout",
+      "AsOcclusionDesc": "Places a transparent foreground object with a Y-depth line so tokens walk behind or in front of it.",
+      "AsToken": "Create Paper-Cutout Actor & Token",
+      "AsTokenDesc": "Creates an Actor with this image in its 2.5D Prototype Token slot and places it at the drop point."
+    },
+    "Notifications": {
+      "Enabled": "Stagecraft 2.5D projection enabled on this scene.",
+      "Disabled": "Stagecraft 2.5D projection paused on this scene.",
+      "PlaneAdded": "Added new perspective plane.",
+      "MaskAdded": "Added foreground occlusion mask. Drag its red depth line to set occlusion depth.",
+      "LightAdded": "Placed light source on perspective plane.",
+      "HorizonSampled": "Sampled horizon atmosphere color from scene photo.",
+      "PolygonPrompt": "Click points around the foreground object. Double-click or click the start point to finish (Esc to cancel).",
+      "LightPrompt": "Click on any floor plane to place a 3D plane light source (Esc to exit).",
+      "NoActiveScene": "Open a scene first to use Stagecraft 2.5D."
+    }
+  }
+}

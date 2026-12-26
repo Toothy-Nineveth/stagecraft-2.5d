@@ -1,0 +1,44 @@
+<div class="stagecraft-minimap-shell">
+  <header class="stagecraft-minimap-bar">
+    <select name="minimapPlane" aria-label="Floor plane">
+      {{#each planes}}
+        <option value="{{id}}" {{#if selected}}selected{{/if}}>{{name}}</option>
+      {{/each}}
+    </select>
+    <label class="stagecraft-check-pill">
+      <input type="checkbox" name="snapToGrid" {{#if snapToGrid}}checked{{/if}}>
+      <span>Snap</span>
+    </label>
+  </header>
+
+  <div class="stagecraft-tool-strip" role="toolbar" aria-label="Minimap tools">
+    <button type="button" class="stagecraft-tool-btn" data-action="setTool" data-tool="move" aria-pressed="{{isMoveTool}}" title="Drag tokens">
+      <i class="fa-solid fa-arrows-up-down-left-right" aria-hidden="true"></i><span>Move</span>
+    </button>
+    <button type="button" class="stagecraft-tool-btn" data-action="setTool" data-tool="ruler" aria-pressed="{{isRulerTool}}" title="Drag ruler · right-click for waypoints">
+      <i class="fa-solid fa-ruler" aria-hidden="true"></i><span>Ruler</span>
+    </button>
+    <button type="button" class="stagecraft-tool-btn" data-action="setTool" data-tool="marker" aria-pressed="{{isMarkerTool}}" title="Drag area marker · right-click to delete">
+      <i class="fa-solid fa-draw-polygon" aria-hidden="true"></i><span>Area</span>
+    </button>
+
+    <div class="stagecraft-tool-divider" aria-hidden="true"></div>
+
+    <button type="button" class="stagecraft-icon-btn" data-action="clearRuler" title="Clear ruler"><i class="fa-solid fa-eraser" aria-hidden="true"></i></button>
+    <button type="button" class="stagecraft-icon-btn stagecraft-danger-btn" data-action="clearMarkers" title="Clear markers ({{markerCount}})"><i class="fa-solid fa-trash-can" aria-hidden="true"></i></button>
+  </div>
+
+  {{#if isMarkerTool}}
+    <div class="stagecraft-subbar">
+      <button type="button" class="stagecraft-chip" data-action="setShape" data-shape="circle" aria-pressed="{{isCircle}}">Circle</button>
+      <button type="button" class="stagecraft-chip" data-action="setShape" data-shape="cone" aria-pressed="{{isCone}}">Cone</button>
+      <button type="button" class="stagecraft-chip" data-action="setShape" data-shape="rect" aria-pressed="{{isRect}}">Square</button>
+      <button type="button" class="stagecraft-chip" data-action="setShape" data-shape="ray" aria-pressed="{{isRay}}">Line</button>
+      <input type="color" name="markerColor" value="{{markerColor}}" aria-label="Marker color">
+    </div>
+  {{/if}}
+
+  <div class="stagecraft-minimap-canvas-wrap">
+    <canvas class="stagecraft-minimap-canvas" aria-label="Orthographic minimap"></canvas>
+  </div>
+</div>

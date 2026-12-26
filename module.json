@@ -1,0 +1,35 @@
+{
+  "id": "stagecraft-25d",
+  "title": "Stagecraft 2.5D — Photo Projection & Paper Cutout Engine",
+  "description": "Project adjustable perspective floor planes onto any photograph or background image in Foundry VTT v13+. Turn actors into reactive 2.5D paper-cutout standees with true perspective scaling, foreground depth-mask occlusion, atmospheric haze & lens blur, linked multi-planes & elevation, ambient photo light-matching, card-flip facing, prone flattening, plane lights, reflections, directional sun shadows, boiling outlines, and a synchronized top-down tactical minimap.",
+  "version": "1.0.0",
+  "compatibility": {
+    "minimum": "13",
+    "verified": "13"
+  },
+  "authors": [
+    {
+      "name": "Stagecraft 2.5D",
+      "flags": {}
+    }
+  ],
+  "esmodules": [
+    "scripts/main.mjs"
+  ],
+  "styles": [
+    "styles/stagecraft-25d.css"
+  ],
+  "languages": [
+    {
+      "lang": "en",
+      "name": "English",
+      "path": "lang/en.json"
+    }
+  ],
+  "flags": {
+    "hotReload": {
+      "extensions": ["css", "hbs", "json"],
+      "paths": ["styles", "templates", "lang"]
+    }
+  }
+}

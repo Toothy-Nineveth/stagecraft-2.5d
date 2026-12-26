@@ -1,0 +1,13 @@
+{
+  "name": "stagecraft-25d",
+  "version": "1.0.0",
+  "description": "Foundry VTT v13+ 2.5D photo projection and paper-cutout standee engine",
+  "type": "module",
+  "private": true,
+  "scripts": {
+    "test": "node --test tests/stagecraft.test.mjs"
+  },
+  "engines": {
+    "node": ">=20"
+  }
+}

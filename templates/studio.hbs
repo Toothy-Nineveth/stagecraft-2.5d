@@ -1,0 +1,419 @@
+<div class="stagecraft-studio-shell">
+  <header class="stagecraft-studio-hero">
+    <label class="stagecraft-master-switch" title="Enable or pause 2.5D projection on this scene">
+      <input type="checkbox" data-path="enabled" {{#if config.enabled}}checked{{/if}}>
+      <span class="stagecraft-switch-track" aria-hidden="true"></span>
+      <strong>2.5D</strong>
+    </label>
+
+    <div class="stagecraft-hero-actions">
+      <button type="button" class="stagecraft-btn stagecraft-btn-accent" data-action="toggleMode" data-mode="plane" aria-pressed="{{isPlaneMode}}" title="Drag the 4 floor corners directly on the scene">
+        <i class="fa-solid fa-vector-square" aria-hidden="true"></i>
+        <span>Fit Floor</span>
+      </button>
+      <button type="button" class="stagecraft-btn" data-action="openMinimap" title="Open top-down minimap, rulers & area markers">
+        <i class="fa-solid fa-map-location-dot" aria-hidden="true"></i>
+        <span>Map</span>
+      </button>
+      <button type="button" class="stagecraft-icon-btn" data-action="pickBackgroundPhoto" title="Pick photo backdrop">
+        <i class="fa-solid fa-image" aria-hidden="true"></i>
+      </button>
+    </div>
+  </header>
+
+  <div class="stagecraft-tablist" role="tablist" aria-label="Stagecraft sections">
+    <button type="button" role="tab" id="sc-tab-planes" data-action="switchTab" data-tab="planes" aria-selected="{{isPlanesTab}}">
+      <i class="fa-solid fa-vector-square" aria-hidden="true"></i><span>Floor</span>
+    </button>
+    <button type="button" role="tab" id="sc-tab-depth" data-action="switchTab" data-tab="depth" aria-selected="{{isDepthTab}}">
+      <i class="fa-solid fa-layer-group" aria-hidden="true"></i><span>Depth</span>
+    </button>
+    <button type="button" role="tab" id="sc-tab-lighting" data-action="switchTab" data-tab="lighting" aria-selected="{{isLightingTab}}">
+      <i class="fa-solid fa-sun" aria-hidden="true"></i><span>Light</span>
+    </button>
+    <button type="button" role="tab" id="sc-tab-cutouts" data-action="switchTab" data-tab="cutouts" aria-selected="{{isCutoutsTab}}">
+      <i class="fa-solid fa-wand-magic-sparkles" aria-hidden="true"></i><span>FX</span>
+    </button>
+  </div>
+
+  <div class="stagecraft-panels">
+    <!-- TAB 1: FLOOR PLANES & REFLECTIONS -->
+    <section role="tabpanel" aria-labelledby="sc-tab-planes" {{#unless isPlanesTab}}hidden{{/unless}}>
+      <div class="stagecraft-panel-inner">
+        <div class="stagecraft-plane-bar">
+          <div class="stagecraft-plane-pills">
+            {{#each planes}}
+              <button type="button" class="stagecraft-plane-pill" data-action="selectPlane" data-plane-id="{{id}}" aria-pressed="{{selected}}">
+                <span class="stagecraft-color-dot" style="background-color: {{color}}"></span>
+                <span>{{name}}</span>
+              </button>
+            {{/each}}
+          </div>
+          <div class="stagecraft-mini-actions">
+            <button type="button" class="stagecraft-icon-btn" data-action="addPlane" title="Add sub-plane (stairs, curb, balcony)"><i class="fa-solid fa-plus" aria-hidden="true"></i></button>
+            <button type="button" class="stagecraft-icon-btn" data-action="resetPlaneCorners" title="Reset quad corners"><i class="fa-solid fa-rotate-left" aria-hidden="true"></i></button>
+            {{#if canDeletePlane}}
+              <button type="button" class="stagecraft-icon-btn stagecraft-danger-btn" data-action="deletePlane" title="Delete plane"><i class="fa-solid fa-trash-can" aria-hidden="true"></i></button>
+            {{/if}}
+          </div>
+        </div>
+
+        {{#if activePlane}}
+          <div class="stagecraft-card">
+            <div class="stagecraft-row-inline">
+              <input type="text" class="stagecraft-inline-title" data-plane-prop="name" value="{{activePlane.name}}" aria-label="Plane name">
+              <input type="color" data-plane-prop="color" value="{{activePlane.color}}" title="Grid tint" aria-label="Grid tint">
+            </div>
+
+            <div class="stagecraft-grid-4">
+              <label class="stagecraft-mini-field"><span>W (sq)</span><input type="number" data-plane-prop="worldWidth" min="1" max="60" value="{{activePlane.worldWidth}}"></label>
+              <label class="stagecraft-mini-field"><span>D (sq)</span><input type="number" data-plane-prop="worldHeight" min="1" max="60" value="{{activePlane.worldHeight}}"></label>
+              <label class="stagecraft-mini-field"><span>Elev</span><input type="number" data-plane-prop="baseElevation" value="{{activePlane.baseElevation}}"></label>
+              <label class="stagecraft-mini-field"><span>Slope</span><input type="number" data-plane-prop="slopeEndElevation" value="{{activePlane.slopeEndElevation}}"></label>
+            </div>
+
+            <div class="stagecraft-slider-line">
+              <label for="sc-plane-refscale">Scale</label>
+              <input type="range" id="sc-plane-refscale" data-plane-prop="referenceScale" min="0.3" max="2.5" step="0.05" value="{{activePlane.referenceScale}}">
+              <output class="stagecraft-range-val" for="sc-plane-refscale">{{activePlane.referenceScale}}×</output>
+            </div>
+          </div>
+
+          <details class="stagecraft-fold" {{#if activePlane.reflection.enabled}}open{{/if}}>
+            <summary>
+              <span>Reflections</span>
+              <input type="checkbox" data-plane-prop="reflection.enabled" {{#if activePlane.reflection.enabled}}checked{{/if}} aria-label="Enable reflections">
+            </summary>
+            <div class="stagecraft-fold-body">
+              <div class="stagecraft-row-inline">
+                <select data-plane-prop="reflection.type" aria-label="Reflection type">
+                  <option value="water" {{#if isReflWater}}selected{{/if}}>Water</option>
+                  <option value="floor" {{#if isReflFloor}}selected{{/if}}>Reflective Floor</option>
+                  <option value="marble" {{#if isReflMarble}}selected{{/if}}>Marble</option>
+                  <option value="wet-street" {{#if isReflWet}}selected{{/if}}>Wet Street</option>
+                </select>
+                <input type="color" data-plane-prop="reflection.tint" value="{{activePlane.reflection.tint}}" title="Tint" aria-label="Reflection tint">
+              </div>
+
+              <div class="stagecraft-slider-line">
+                <label for="sc-refl-op">Opacity</label>
+                <input type="range" id="sc-refl-op" data-plane-prop="reflection.opacity" min="0.05" max="0.95" step="0.02" value="{{activePlane.reflection.opacity}}">
+                <output class="stagecraft-range-val" for="sc-refl-op">{{activePlane.reflection.opacity}}</output>
+              </div>
+              <div class="stagecraft-slider-line">
+                <label for="sc-refl-blur">Blur</label>
+                <input type="range" id="sc-refl-blur" data-plane-prop="reflection.blur" min="0" max="8" step="0.2" value="{{activePlane.reflection.blur}}">
+                <output class="stagecraft-range-val" for="sc-refl-blur">{{activePlane.reflection.blur}}px</output>
+              </div>
+              <div class="stagecraft-slider-line">
+                <label for="sc-refl-speed">Speed</label>
+                <input type="range" id="sc-refl-speed" data-plane-prop="reflection.rippleSpeed" min="0.1" max="3.5" step="0.1" value="{{activePlane.reflection.rippleSpeed}}">
+                <output class="stagecraft-range-val" for="sc-refl-speed">{{activePlane.reflection.rippleSpeed}}</output>
+              </div>
+              <div class="stagecraft-slider-line">
+                <label for="sc-refl-str">Ripple</label>
+                <input type="range" id="sc-refl-str" data-plane-prop="reflection.rippleStrength" min="0" max="2.5" step="0.1" value="{{activePlane.reflection.rippleStrength}}">
+                <output class="stagecraft-range-val" for="sc-refl-str">{{activePlane.reflection.rippleStrength}}</output>
+              </div>
+            </div>
+          </details>
+
+          <details class="stagecraft-fold">
+            <summary><span>Elevation &amp; Links</span></summary>
+            <div class="stagecraft-fold-body">
+              <div class="stagecraft-grid-2">
+                <label class="stagecraft-mini-field">
+                  <span>Slope Axis</span>
+                  <select data-plane-prop="slopeAxis">
+                    <option value="v" {{#if isSlopeV}}selected{{/if}}>Near → Far</option>
+                    <option value="u" {{#if isSlopeU}}selected{{/if}}>Left → Right</option>
+                  </select>
+                </label>
+                <label class="stagecraft-mini-field">
+                  <span>Lift px/ft</span>
+                  <input type="number" data-plane-prop="pixelsPerElevation" min="2" max="60" value="{{activePlane.pixelsPerElevation}}">
+                </label>
+              </div>
+
+              <label class="stagecraft-check-row">
+                <input type="checkbox" data-plane-prop="autoSnapElevation" {{#if activePlane.autoSnapElevation}}checked{{/if}}>
+                <span>Auto-snap slope elevation</span>
+              </label>
+
+              {{#if otherPlanes.length}}
+                <div class="stagecraft-toggle-grid">
+                  {{#each otherPlanes}}
+                    <label class="stagecraft-check-pill">
+                      <input type="checkbox" data-link-plane-id="{{id}}" {{#if linked}}checked{{/if}}>
+                      <span>Link: {{name}}</span>
+                    </label>
+                  {{/each}}
+                </div>
+              {{/if}}
+            </div>
+          </details>
+        {{/if}}
+      </div>
+    </section>
+
+    <!-- TAB 2: OCCLUSION MASKS, ATMOSPHERE & LIGHT-MATCHING -->
+    <section role="tabpanel" aria-labelledby="sc-tab-depth" {{#unless isDepthTab}}hidden{{/unless}}>
+      <div class="stagecraft-panel-inner">
+        <div class="stagecraft-card">
+          <div class="stagecraft-action-row">
+            <button type="button" class="stagecraft-btn stagecraft-btn-accent" data-action="toggleMode" data-mode="mask-polygon" aria-pressed="{{isMaskPolyMode}}">
+              <i class="fa-solid fa-draw-polygon" aria-hidden="true"></i><span>Trace</span>
+            </button>
+            <button type="button" class="stagecraft-btn" data-action="uploadPngMask">
+              <i class="fa-solid fa-file-image" aria-hidden="true"></i><span>PNG</span>
+            </button>
+            <button type="button" class="stagecraft-btn" data-action="toggleMode" data-mode="mask-edit" aria-pressed="{{isMaskEditMode}}">
+              <i class="fa-solid fa-sliders" aria-hidden="true"></i><span>Edit</span>
+            </button>
+          </div>
+
+          {{#if masks.length}}
+            <div class="stagecraft-item-list">
+              {{#each masks}}
+                <div class="stagecraft-item-row">
+                  <div class="stagecraft-item-top">
+                    <input type="checkbox" data-mask-prop="enabled" data-mask-id="{{id}}" {{#if enabled}}checked{{/if}} aria-label="Enable {{name}}">
+                    <input type="text" class="stagecraft-inline-title" data-mask-prop="name" data-mask-id="{{id}}" value="{{name}}">
+                    <button type="button" class="stagecraft-icon-btn" data-action="focusMask" data-mask-id="{{id}}" title="Edit handles"><i class="fa-solid fa-crosshairs" aria-hidden="true"></i></button>
+                    <button type="button" class="stagecraft-icon-btn stagecraft-danger-btn" data-action="deleteMask" data-mask-id="{{id}}" title="Delete"><i class="fa-solid fa-trash-can" aria-hidden="true"></i></button>
+                  </div>
+                  <div class="stagecraft-item-subgrid">
+                    <label><span>Y</span><input type="number" data-mask-prop="depthY" data-mask-id="{{id}}" value="{{depthY}}" step="5"></label>
+                    <label><span>Cap ft</span><input type="number" data-mask-prop="elevationTop" data-mask-id="{{id}}" value="{{elevationTop}}"></label>
+                    <label><span>Soft</span><input type="number" data-mask-prop="feather" data-mask-id="{{id}}" value="{{feather}}" min="0" max="12" step="0.5"></label>
+                  </div>
+                </div>
+              {{/each}}
+            </div>
+          {{else}}
+            <p class="stagecraft-empty">No depth masks</p>
+          {{/if}}
+        </div>
+
+        <details class="stagecraft-fold" open>
+          <summary>
+            <span>Haze &amp; Lens Blur</span>
+            <input type="checkbox" data-path="atmosphere.enabled" {{#if config.atmosphere.enabled}}checked{{/if}} aria-label="Enable atmosphere">
+          </summary>
+          <div class="stagecraft-fold-body">
+            <div class="stagecraft-row-inline">
+              <input type="color" data-path="atmosphere.horizonColor" value="{{config.atmosphere.horizonColor}}" title="Horizon haze color" aria-label="Horizon color">
+              <button type="button" class="stagecraft-btn" data-action="sampleHorizon" title="Sample horizon color from photo">
+                <i class="fa-solid fa-eye-dropper" aria-hidden="true"></i><span>Sample</span>
+              </button>
+              <label class="stagecraft-check-pill">
+                <input type="checkbox" data-path="atmosphere.dofEnabled" {{#if config.atmosphere.dofEnabled}}checked{{/if}}>
+                <span>DoF</span>
+              </label>
+            </div>
+            <div class="stagecraft-slider-line">
+              <label for="sc-haze-str">Haze</label>
+              <input type="range" id="sc-haze-str" data-path="atmosphere.hazeStrength" min="0" max="0.85" step="0.02" value="{{config.atmosphere.hazeStrength}}">
+              <output class="stagecraft-range-val" for="sc-haze-str">{{config.atmosphere.hazeStrength}}</output>
+            </div>
+            <div class="stagecraft-slider-line">
+              <label for="sc-haze-start">Start</label>
+              <input type="range" id="sc-haze-start" data-path="atmosphere.hazeStartDepth" min="0" max="0.85" step="0.05" value="{{config.atmosphere.hazeStartDepth}}">
+              <output class="stagecraft-range-val" for="sc-haze-start">{{config.atmosphere.hazeStartDepth}}</output>
+            </div>
+            <div class="stagecraft-slider-line">
+              <label for="sc-dof-focal">Focus</label>
+              <input type="range" id="sc-dof-focal" data-path="atmosphere.focalDepth" min="0.1" max="0.9" step="0.02" value="{{config.atmosphere.focalDepth}}">
+              <output class="stagecraft-range-val" for="sc-dof-focal">{{config.atmosphere.focalDepth}}</output>
+            </div>
+            <div class="stagecraft-slider-line">
+              <label for="sc-dof-far">Far</label>
+              <input type="range" id="sc-dof-far" data-path="atmosphere.farBlurMax" min="0" max="8" step="0.2" value="{{config.atmosphere.farBlurMax}}">
+              <output class="stagecraft-range-val" for="sc-dof-far">{{config.atmosphere.farBlurMax}}px</output>
+            </div>
+            <div class="stagecraft-slider-line">
+              <label for="sc-dof-near">Near</label>
+              <input type="range" id="sc-dof-near" data-path="atmosphere.nearBlurMax" min="0" max="8" step="0.2" value="{{config.atmosphere.nearBlurMax}}">
+              <output class="stagecraft-range-val" for="sc-dof-near">{{config.atmosphere.nearBlurMax}}px</output>
+            </div>
+          </div>
+        </details>
+
+        <details class="stagecraft-fold">
+          <summary>
+            <span>Light Matching</span>
+            <input type="checkbox" data-path="ambientSampling.enabled" {{#if config.ambientSampling.enabled}}checked{{/if}} aria-label="Enable ambient sampling">
+          </summary>
+          <div class="stagecraft-fold-body">
+            <div class="stagecraft-slider-line">
+              <label for="sc-amb-photo">Photo</label>
+              <input type="range" id="sc-amb-photo" data-path="ambientSampling.photoSampleStrength" min="0" max="1" step="0.05" value="{{config.ambientSampling.photoSampleStrength}}">
+              <output class="stagecraft-range-val" for="sc-amb-photo">{{config.ambientSampling.photoSampleStrength}}</output>
+            </div>
+            <div class="stagecraft-slider-line">
+              <label for="sc-amb-light">Lights</label>
+              <input type="range" id="sc-amb-light" data-path="ambientSampling.foundryLightStrength" min="0" max="1" step="0.05" value="{{config.ambientSampling.foundryLightStrength}}">
+              <output class="stagecraft-range-val" for="sc-amb-light">{{config.ambientSampling.foundryLightStrength}}</output>
+            </div>
+          </div>
+        </details>
+      </div>
+    </section>
+
+    <!-- TAB 3: SUN SHADOWS & PLANE LIGHTS -->
+    <section role="tabpanel" aria-labelledby="sc-tab-lighting" {{#unless isLightingTab}}hidden{{/unless}}>
+      <div class="stagecraft-panel-inner">
+        <details class="stagecraft-fold" open>
+          <summary>
+            <span>Sun Shadow</span>
+            <input type="checkbox" data-path="sun.enabled" {{#if config.sun.enabled}}checked{{/if}} aria-label="Enable sun shadows">
+          </summary>
+          <div class="stagecraft-fold-body">
+            <div class="stagecraft-slider-line">
+              <label for="sc-sun-az">Angle</label>
+              <input type="range" id="sc-sun-az" data-path="sun.azimuth" min="0" max="360" step="1" value="{{config.sun.azimuth}}">
+              <output class="stagecraft-range-val" for="sc-sun-az">{{config.sun.azimuth}}°</output>
+            </div>
+            <div class="stagecraft-slider-line">
+              <label for="sc-sun-alt">Height</label>
+              <input type="range" id="sc-sun-alt" data-path="sun.altitude" min="12" max="82" step="1" value="{{config.sun.altitude}}">
+              <output class="stagecraft-range-val" for="sc-sun-alt">{{config.sun.altitude}}°</output>
+            </div>
+            <div class="stagecraft-slider-line">
+              <label for="sc-sun-op">Alpha</label>
+              <input type="range" id="sc-sun-op" data-path="sun.opacity" min="0.05" max="0.95" step="0.02" value="{{config.sun.opacity}}">
+              <output class="stagecraft-range-val" for="sc-sun-op">{{config.sun.opacity}}</output>
+            </div>
+            <div class="stagecraft-slider-line">
+              <label for="sc-sun-soft">Soft</label>
+              <input type="range" id="sc-sun-soft" data-path="sun.softness" min="0" max="12" step="0.2" value="{{config.sun.softness}}">
+              <output class="stagecraft-range-val" for="sc-sun-soft">{{config.sun.softness}}px</output>
+            </div>
+            <div class="stagecraft-row-inline">
+              <span class="stagecraft-mini-label">Color</span>
+              <input type="color" data-path="sun.color" value="{{config.sun.color}}" aria-label="Shadow color">
+            </div>
+          </div>
+        </details>
+
+        <div class="stagecraft-card">
+          <div class="stagecraft-action-row">
+            <button type="button" class="stagecraft-btn stagecraft-btn-accent" data-action="toggleMode" data-mode="light" aria-pressed="{{isLightMode}}">
+              <i class="fa-solid fa-lightbulb" aria-hidden="true"></i><span>Place Light</span>
+            </button>
+            <button type="button" class="stagecraft-btn" data-action="addPlaneLight">
+              <i class="fa-solid fa-plus" aria-hidden="true"></i><span>Add</span>
+            </button>
+          </div>
+
+          {{#if planeLights.length}}
+            <div class="stagecraft-item-list">
+              {{#each planeLights}}
+                <div class="stagecraft-item-row">
+                  <div class="stagecraft-item-top">
+                    <input type="checkbox" data-light-prop="enabled" data-light-id="{{id}}" {{#if enabled}}checked{{/if}} aria-label="Enable {{name}}">
+                    <input type="text" class="stagecraft-inline-title" data-light-prop="name" data-light-id="{{id}}" value="{{name}}">
+                    <input type="color" data-light-prop="color" data-light-id="{{id}}" value="{{color}}" aria-label="Light color">
+                    <button type="button" class="stagecraft-icon-btn stagecraft-danger-btn" data-action="deletePlaneLight" data-light-id="{{id}}" title="Delete"><i class="fa-solid fa-trash-can" aria-hidden="true"></i></button>
+                  </div>
+                  <div class="stagecraft-item-subgrid stagecraft-item-subgrid-4">
+                    <label><span>Rad</span><input type="number" data-light-prop="radius" data-light-id="{{id}}" value="{{radius}}" min="0.05" max="1.2" step="0.03"></label>
+                    <label><span>Int</span><input type="number" data-light-prop="intensity" data-light-id="{{id}}" value="{{intensity}}" min="0.1" max="2" step="0.05"></label>
+                    <label><span>H ft</span><input type="number" data-light-prop="height" data-light-id="{{id}}" value="{{height}}" min="0" max="80"></label>
+                    <label>
+                      <span>Mode</span>
+                      <select data-light-prop="flicker" data-light-id="{{id}}">
+                        <option value="none" {{#if isFlickerNone}}selected{{/if}}>Solid</option>
+                        <option value="torch" {{#if isFlickerTorch}}selected{{/if}}>Torch</option>
+                        <option value="neon" {{#if isFlickerNeon}}selected{{/if}}>Neon</option>
+                        <option value="pulse" {{#if isFlickerPulse}}selected{{/if}}>Pulse</option>
+                      </select>
+                    </label>
+                  </div>
+                  <div class="stagecraft-toggle-grid">
+                    <label class="stagecraft-check-pill"><input type="checkbox" data-light-prop="castPoolOnFloor" data-light-id="{{id}}" {{#if castPoolOnFloor}}checked{{/if}}><span>Pool</span></label>
+                    <label class="stagecraft-check-pill"><input type="checkbox" data-light-prop="affectTokens" data-light-id="{{id}}" {{#if affectTokens}}checked{{/if}}><span>Tint</span></label>
+                    <label class="stagecraft-check-pill"><input type="checkbox" data-light-prop="isDarkness" data-light-id="{{id}}" {{#if isDarkness}}checked{{/if}}><span>Dark</span></label>
+                  </div>
+                </div>
+              {{/each}}
+            </div>
+          {{else}}
+            <p class="stagecraft-empty">No plane lights</p>
+          {{/if}}
+        </div>
+      </div>
+    </section>
+
+    <!-- TAB 4: CUTOUT STYLE, BOILER LINES & FX -->
+    <section role="tabpanel" aria-labelledby="sc-tab-cutouts" {{#unless isCutoutsTab}}hidden{{/unless}}>
+      <div class="stagecraft-panel-inner">
+        <div class="stagecraft-card">
+          <div class="stagecraft-toggle-grid">
+            <label class="stagecraft-check-pill"><input type="checkbox" data-path="cutoutDefaults.paperBorderEnabled" {{#if config.cutoutDefaults.paperBorderEnabled}}checked{{/if}}><span>Border</span></label>
+            <label class="stagecraft-check-pill"><input type="checkbox" data-path="cutoutDefaults.boilEnabled" {{#if config.cutoutDefaults.boilEnabled}}checked{{/if}}><span>Boil Lines</span></label>
+            <label class="stagecraft-check-pill"><input type="checkbox" data-path="cutoutDefaults.cardFlipEnabled" {{#if config.cutoutDefaults.cardFlipEnabled}}checked{{/if}}><span>Card Flip</span></label>
+            <label class="stagecraft-check-pill"><input type="checkbox" data-path="cutoutDefaults.hopOnMoveEnabled" {{#if config.cutoutDefaults.hopOnMoveEnabled}}checked{{/if}}><span>Hop</span></label>
+            <label class="stagecraft-check-pill"><input type="checkbox" data-path="cutoutDefaults.wobbleOnDamageEnabled" {{#if config.cutoutDefaults.wobbleOnDamageEnabled}}checked{{/if}}><span>Hit Wobble</span></label>
+            <label class="stagecraft-check-pill"><input type="checkbox" data-path="cutoutDefaults.wobbleOnSelectEnabled" {{#if config.cutoutDefaults.wobbleOnSelectEnabled}}checked{{/if}}><span>Tilt</span></label>
+          </div>
+
+          <div class="stagecraft-slider-line">
+            <label for="sc-border-w">Border</label>
+            <input type="range" id="sc-border-w" data-path="cutoutDefaults.paperBorderWidth" min="1" max="8" step="0.5" value="{{config.cutoutDefaults.paperBorderWidth}}">
+            <input type="color" data-path="cutoutDefaults.paperBorderColor" value="{{config.cutoutDefaults.paperBorderColor}}" title="Paper border color" aria-label="Paper color">
+          </div>
+
+          <div class="stagecraft-slider-line">
+            <label for="sc-boil-int">Boil</label>
+            <input type="range" id="sc-boil-int" data-path="cutoutDefaults.boilIntensity" min="0.4" max="4.5" step="0.2" value="{{config.cutoutDefaults.boilIntensity}}">
+            <output class="stagecraft-range-val" for="sc-boil-int">{{config.cutoutDefaults.boilIntensity}}</output>
+          </div>
+
+          <div class="stagecraft-slider-line">
+            <label for="sc-boil-fps">Boil FPS</label>
+            <input type="range" id="sc-boil-fps" data-path="cutoutDefaults.boilFps" min="3" max="16" step="1" value="{{config.cutoutDefaults.boilFps}}">
+            <output class="stagecraft-range-val" for="sc-boil-fps">{{config.cutoutDefaults.boilFps}}</output>
+          </div>
+
+          <div class="stagecraft-slider-line">
+            <label for="sc-hop-h">Hop</label>
+            <input type="range" id="sc-hop-h" data-path="cutoutDefaults.hopHeight" min="4" max="40" step="2" value="{{config.cutoutDefaults.hopHeight}}">
+            <output class="stagecraft-range-val" for="sc-hop-h">{{config.cutoutDefaults.hopHeight}}px</output>
+          </div>
+
+          <div class="stagecraft-slider-line">
+            <label for="sc-fade-ms">Fade</label>
+            <input type="range" id="sc-fade-ms" data-path="cutoutDefaults.fadeDurationMs" min="100" max="1200" step="50" value="{{config.cutoutDefaults.fadeDurationMs}}">
+            <output class="stagecraft-range-val" for="sc-fade-ms">{{config.cutoutDefaults.fadeDurationMs}}ms</output>
+          </div>
+        </div>
+
+        <details class="stagecraft-fold">
+          <summary><span>Floor Grid &amp; Templates</span></summary>
+          <div class="stagecraft-fold-body">
+            <div class="stagecraft-toggle-grid">
+              <label class="stagecraft-check-pill"><input type="checkbox" data-path="tacticalOverlay.showGridOnPlane" {{#if config.tacticalOverlay.showGridOnPlane}}checked{{/if}}><span>Grid</span></label>
+              <label class="stagecraft-check-pill"><input type="checkbox" data-path="tacticalOverlay.projectRulerOnPlane" {{#if config.tacticalOverlay.projectRulerOnPlane}}checked{{/if}}><span>Rulers</span></label>
+              <label class="stagecraft-check-pill"><input type="checkbox" data-path="tacticalOverlay.projectTemplatesOnPlane" {{#if config.tacticalOverlay.projectTemplatesOnPlane}}checked{{/if}}><span>Templates</span></label>
+            </div>
+            <div class="stagecraft-slider-line">
+              <label for="sc-grid-op">Grid α</label>
+              <input type="range" id="sc-grid-op" data-path="tacticalOverlay.gridOpacity" min="0.05" max="0.85" step="0.05" value="{{config.tacticalOverlay.gridOpacity}}">
+              <input type="color" data-path="tacticalOverlay.gridColor" value="{{config.tacticalOverlay.gridColor}}" title="Grid color" aria-label="Grid color">
+            </div>
+          </div>
+        </details>
+
+        <div class="stagecraft-card">
+          <div class="stagecraft-action-row">
+            <button type="button" class="stagecraft-btn" data-action="testWobble" title="Test hit wobble on selected token">Wobble</button>
+            <button type="button" class="stagecraft-btn" data-action="testFlip" title="Test card flip on selected token">Flip</button>
+            <button type="button" class="stagecraft-btn" data-action="testProne" title="Toggle prone flatten on selected token">Prone</button>
+            <button type="button" class="stagecraft-btn" data-action="testFade" title="Test fade-in on selected token">Fade</button>
+          </div>
+        </div>
+      </div>
+    </section>
+  </div>
+</div>
