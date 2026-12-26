@@ -1,4 +1,4 @@
-/* stagecraft 2.5d ui styles — dark, compact, zero bloat */
+/* stfup */
 
 .stagecraft-app,
 .stagecraft-token-fieldset,
@@ -106,7 +106,6 @@
   flex-wrap: wrap;
 }
 
-/* tabs — underline via border so forced-colors doesn't nuke active state */
 .stagecraft-tablist {
   display: flex;
   overflow-x: auto;
@@ -364,7 +363,6 @@
   cursor: pointer;
 }
 
-/* compact slider line — separate webkit & moz pseudo-elements or browsers drop the whole rule */
 .stagecraft-slider-line {
   display: flex;
   align-items: center;
