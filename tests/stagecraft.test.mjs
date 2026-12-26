@@ -1,4 +1,5 @@
 // node --test tests/stagecraft.test.mjs — breaks if we regress anything rahhhh
+// i aint reading allat
 
 import test from "node:test";
 import assert from "node:assert/strict";
