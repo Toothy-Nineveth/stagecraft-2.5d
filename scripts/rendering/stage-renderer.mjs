@@ -180,11 +180,26 @@ export class StageRenderer {
     }
 
     this.tacticalProjector?.attach(this.tacticalLayer, this);
+    this._syncFlatGridVisibility();
     canvas.app?.ticker?.add(this._tickBound);
+  }
+
+  _syncFlatGridVisibility() {
+    const flatGrid = canvas?.interface?.grid;
+    if (!flatGrid) return;
+    const shouldHide = Boolean(this._stageActive && this.config?.enabled && this.config?.tacticalOverlay?.hideFlatGrid !== false);
+    if (shouldHide) {
+      if (this._savedFlatGridAlpha === undefined) this._savedFlatGridAlpha = flatGrid.alpha;
+      flatGrid.alpha = 0;
+    } else if (this._savedFlatGridAlpha !== undefined) {
+      flatGrid.alpha = this._savedFlatGridAlpha;
+      this._savedFlatGridAlpha = undefined;
+    }
   }
 
   _deactivateStage() {
     this._stageActive = false;
+    this._syncFlatGridVisibility();
     canvas?.app?.ticker?.remove(this._tickBound);
     this.tacticalProjector?.detach();
 
@@ -254,6 +269,7 @@ export class StageRenderer {
     if (mySeq !== this._mountSeq) return;
     this._syncPlaneLights(false);
     this._syncTokens();
+    this._syncFlatGridVisibility();
     this.tacticalProjector?.refresh();
     this.canvasEditor?.redraw();
   }
@@ -277,6 +293,7 @@ export class StageRenderer {
     this._syncReflectionPlaneMasks();
     this._syncPlaneLights(true);
     this._syncOcclusionDepthKeys();
+    this._syncFlatGridVisibility();
     this.tacticalProjector?.refresh();
   }
 

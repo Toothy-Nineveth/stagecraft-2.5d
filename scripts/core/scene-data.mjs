@@ -168,10 +168,16 @@ export function createDefaultSceneConfig(rect = null) {
     },
     tacticalOverlay: {
       showGridOnPlane: false,
+      hideFlatGrid: true,
       gridOpacity: 0.24,
       gridColor: "#ffffff",
       projectRulerOnPlane: true,
       projectTemplatesOnPlane: true
+    },
+    navigation: {
+      perspectiveKeys: true,
+      clampToPlane: true,
+      snapToPerspectiveGrid: false
     }
   };
 }

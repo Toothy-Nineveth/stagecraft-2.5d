@@ -8,7 +8,8 @@ import {
   createReflectionFilter,
   createShadowSilhouetteFilter,
   hexToRgbArray,
-  reflectionTypeToMode
+  reflectionTypeToMode,
+  rgbArrayToInt
 } from "./shaders.mjs";
 
 const MESH_SEGMENTS = 5;
@@ -28,6 +29,10 @@ export class CutoutActor {
     this.shadowContainer = new PIXI.Container();
     this.shadowContainer.eventMode = "none";
     this.shadowContainer.visible = false;
+
+    this.selectionRingGfx = new PIXI.Graphics();
+    this.selectionRingGfx.visible = false;
+    this.shadowContainer.addChild(this.selectionRingGfx);
 
     this.reflectionContainer = new PIXI.Container();
     this.reflectionContainer.eventMode = "none";
@@ -55,6 +60,7 @@ export class CutoutActor {
     this._reflBlurAttached = false;
 
     this.cutoutFilter = null;
+    this._cutoutFilterFailed = false;
     this.dofBlurFilter = null;
     this._filterMask = 0;
 
@@ -104,7 +110,10 @@ export class CutoutActor {
     this._origHitArea = token.hitArea;
     this._floatSeed = Math.random() * Math.PI * 2;
     this._meshSuppressed = false;
+    this._borderHidden = false;
 
+    // bind already-loaded mesh texture right away so frame 0 isn't blank
+    if (this.frontTexture !== PIXI.Texture.EMPTY) this._syncActiveTexture();
     this._textureReady = this.refreshTextures();
   }
 
@@ -124,7 +133,7 @@ export class CutoutActor {
     this.shadowBlurFilter = new PIXI.BlurFilter(2.5, 2);
     this.shadowMesh.filters = this.shadowSilhouetteFilter ? [this.shadowSilhouetteFilter] : null;
     this._shadowBlurAttached = false;
-    this.shadowContainer.addChild(this.shadowMesh);
+    this.shadowContainer.addChildAt(this.shadowMesh, 0);
     return this.shadowMesh;
   }
 
@@ -141,15 +150,19 @@ export class CutoutActor {
   }
 
   _syncCutoutFilterAttachments(needCutout, needBlur) {
-    const nextMask = (needCutout ? 1 : 0) | (needBlur ? 2 : 0);
+    if (needCutout && !this.cutoutFilter && !this._cutoutFilterFailed) {
+      this.cutoutFilter = createPaperCutoutFilter();
+      if (!this.cutoutFilter) this._cutoutFilterFailed = true;
+    }
+    const useCutout = Boolean(needCutout && this.cutoutFilter);
+    const nextMask = (useCutout ? 1 : 0) | (needBlur ? 2 : 0);
     if (nextMask === this._filterMask) return;
     this._filterMask = nextMask;
 
-    if (needCutout && !this.cutoutFilter) this.cutoutFilter = createPaperCutoutFilter();
     if (needBlur && !this.dofBlurFilter) this.dofBlurFilter = new PIXI.BlurFilter(0, 2);
 
     const list = [];
-    if (needCutout && this.cutoutFilter) list.push(this.cutoutFilter);
+    if (useCutout) list.push(this.cutoutFilter);
     if (needBlur && this.dofBlurFilter) list.push(this.dofBlurFilter);
     const assigned = list.length > 0 ? list : null;
 
@@ -178,7 +191,12 @@ export class CutoutActor {
       this.frontSrc = desiredFront;
       const tex = await loadTextureSafe(desiredFront);
       if (this.destroyed) return;
-      if (tex) this.frontTexture = tex;
+      if (tex && tex !== PIXI.Texture.EMPTY) {
+        this.frontTexture = tex;
+      } else {
+        const fallbackTex = getTokenMesh(this.token)?.texture;
+        if (fallbackTex && fallbackTex !== PIXI.Texture.EMPTY) this.frontTexture = fallbackTex;
+      }
     }
 
     if (desiredBack !== this.backSrc) {
@@ -255,21 +273,44 @@ export class CutoutActor {
 
   suppressNativeMesh(suppress = true) {
     const mesh = getTokenMesh(this.token);
-    if (!mesh) return;
-    if (suppress) {
-      if (mesh.renderable !== false) mesh.renderable = false;
-      this._meshSuppressed = true;
-    } else if (this._meshSuppressed) {
-      mesh.renderable = true;
-      this._meshSuppressed = false;
-      if (this._origHitArea && this.token && !this.token.destroyed) {
-        this.token.hitArea = this._origHitArea;
+    if (mesh) {
+      if (suppress) {
+        if (mesh.renderable !== false) mesh.renderable = false;
+        this._meshSuppressed = true;
+      } else if (this._meshSuppressed) {
+        mesh.renderable = true;
+        this._meshSuppressed = false;
+        if (this._origHitArea && this.token && !this.token.destroyed) {
+          this.token.hitArea = this._origHitArea;
+        }
+      }
+    }
+
+    // hide foundry's giant flat yellow square; we draw a proper perspective floor ring instead
+    const border = this.token?.border;
+    if (border) {
+      if (suppress) {
+        if (border.alpha !== 0) border.alpha = 0;
+        this._borderHidden = true;
+      } else if (this._borderHidden) {
+        border.alpha = 1;
+        this._borderHidden = false;
       }
     }
   }
 
   update(dtSec, timeSec, sceneConfig, planeResult) {
     if (this.destroyed || !this.token || this.token.destroyed) return;
+
+    const flags = getTokenFlags(this.token);
+    // grab foundry's live mesh texture if async loader is still chewing or returned empty
+    if ((!this.sprite.texture || this.sprite.texture === PIXI.Texture.EMPTY) && !flags.standeeImage) {
+      const liveTex = getTokenMesh(this.token)?.texture;
+      if (liveTex && liveTex !== PIXI.Texture.EMPTY && liveTex.width > 1) {
+        this.frontTexture = liveTex;
+        this._syncActiveTexture();
+      }
+    }
 
     const tex = this.sprite.texture;
     if (!this.token.visible || !tex || tex === PIXI.Texture.EMPTY || !planeResult) {
@@ -280,7 +321,6 @@ export class CutoutActor {
       return;
     }
 
-    const flags = getTokenFlags(this.token);
     const defaults = sceneConfig.cutoutDefaults;
 
     this.suppressNativeMesh(true);
@@ -439,9 +479,46 @@ export class CutoutActor {
     }
 
     this._updateElevationPlumb(groundX, groundY, standeeY, planeResult.elevationAboveFloor, scale);
+    this._updateSelectionRing(planeResult);
     this._updateDirectionalShadow(sceneConfig, flags, planeResult, displayW, displayH, floatY + hopY, mirrorSign);
     this._updateReflection(timeSec, planeResult, flags, groundX, groundY, scaleX, scaleY, mirrorSign, flipScaleX, totalLiftPx);
     this._updateTokenHitArea(displayW, displayH, totalLiftPx);
+  }
+
+  _updateSelectionRing(planeResult) {
+    const g = this.selectionRingGfx;
+    if (!g) return;
+    const controlled = Boolean(this.token?.controlled);
+    const hovered = Boolean(this.token?.hover);
+    if ((!controlled && !hovered) || !planeResult?.plane?.valid) {
+      g.visible = false;
+      return;
+    }
+
+    const plane = planeResult.plane;
+    const worldW = Math.max(0.5, Number(plane.data.worldWidth) || 10);
+    const worldH = Math.max(0.5, Number(plane.data.worldHeight) || 12);
+    const rSq = Math.max(0.42, Math.max(Number(this.token.document?.width) || 1, Number(this.token.document?.height) || 1) * 0.45);
+    const color = controlled ? 0xfbbf24 : 0x38bdf8;
+
+    g.visible = true;
+    g.clear();
+    g.lineStyle(controlled ? 2.8 : 2, color, controlled ? 0.95 : 0.7);
+    g.beginFill(color, controlled ? 0.16 : 0.08);
+    let started = false;
+    for (let i = 0; i <= 24; i++) {
+      const a = (i / 24) * Math.PI * 2;
+      const pt = plane.uvToCanvas(
+        planeResult.u + (Math.cos(a) * rSq) / worldW,
+        planeResult.v + (Math.sin(a) * rSq) / worldH
+      );
+      if (!pt.valid) continue;
+      if (!started) { g.moveTo(pt.x, pt.y); started = true; }
+      else g.lineTo(pt.x, pt.y);
+    }
+    g.endFill();
+    // ensure shadow container stays visible so selection ring shows even if sun shadows are toggled off
+    this.shadowContainer.visible = true;
   }
 
   _easeOutBounceSubtle(t) {
@@ -512,7 +589,12 @@ export class CutoutActor {
 
     this._syncCutoutFilterAttachments(needCutout, needBlur);
     if (needBlur && this.dofBlurFilter) this.dofBlurFilter.blur = depthFx.blurRadius;
-    if (!needCutout || !this.cutoutFilter) return;
+    if (!needCutout || !this.cutoutFilter) {
+      // fallback tint if custom shader disabled or rejected by gpu driver
+      this.sprite.tint = ambientOn ? rgbArrayToInt(this.currentAmbient) : 0xffffff;
+      return;
+    }
+    this.sprite.tint = 0xffffff;
 
     const u = this.cutoutFilter.uniforms;
     u.uTime = timeSec;
@@ -589,8 +671,10 @@ export class CutoutActor {
   }
 
   _updateDirectionalShadow(sceneConfig, flags, planeResult, displayW, displayH, transientLiftPx, mirrorSign = 1) {
+    const showRing = Boolean(this.selectionRingGfx?.visible);
     if (!sceneConfig.sun?.enabled || flags.castShadow === false || this.fadeAlpha <= 0.02) {
-      this.shadowContainer.visible = false;
+      if (this.shadowMesh) this.shadowMesh.visible = false;
+      this.shadowContainer.visible = showRing;
       return;
     }
 
@@ -607,11 +691,13 @@ export class CutoutActor {
     });
 
     if (!shadow) {
-      this.shadowContainer.visible = false;
+      if (this.shadowMesh) this.shadowMesh.visible = false;
+      this.shadowContainer.visible = showRing;
       return;
     }
 
     const mesh = this._ensureShadowMesh();
+    mesh.visible = true;
     this.shadowContainer.visible = true;
 
     const [pTL, pTR, pBR, pBL] = shadow.corners;
@@ -702,6 +788,7 @@ export class CutoutActor {
 
   _updateTokenHitArea(displayW, displayH, totalLiftPx) {
     if (!this.token || this.token.destroyed) return;
+    if (!Number.isFinite(displayW) || !Number.isFinite(displayH) || !Number.isFinite(totalLiftPx)) return;
     const tw = this.token.w || 100;
     const th = this.token.h || 100;
     const halfW = Math.max(tw * 0.5, displayW * 0.5);

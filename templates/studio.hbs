@@ -79,6 +79,24 @@
             </div>
           </div>
 
+          {{#if selectedToken}}
+            <div class="stagecraft-card" title="WASD / Arrows step toward horizon & camera · Shift = half step · Q/E = height">
+              <div class="stagecraft-row-inline">
+                <strong class="stagecraft-inline-title">{{selectedToken.name}}</strong>
+                <span class="stagecraft-mini-label" data-token-elev="true">{{selectedToken.elevLabel}}</span>
+                <button type="button" class="stagecraft-icon-btn" data-action="nudgeToken" data-dv="-1" title="Step toward horizon (W / ↑)"><i class="fa-solid fa-arrow-up" aria-hidden="true"></i></button>
+                <button type="button" class="stagecraft-icon-btn" data-action="nudgeToken" data-dv="1" title="Step toward camera (S / ↓)"><i class="fa-solid fa-arrow-down" aria-hidden="true"></i></button>
+                <button type="button" class="stagecraft-icon-btn" data-action="nudgeElev" data-delev="5" title="Raise +5ft (E / PgUp)"><i class="fa-solid fa-angles-up" aria-hidden="true"></i></button>
+                <button type="button" class="stagecraft-icon-btn" data-action="nudgeElev" data-delev="-5" title="Lower -5ft (Q / PgDn)"><i class="fa-solid fa-angles-down" aria-hidden="true"></i></button>
+              </div>
+              <div class="stagecraft-slider-line">
+                <label for="sc-tok-depth">Depth</label>
+                <input type="range" id="sc-tok-depth" data-token-depth="true" min="0" max="0.98" step="0.01" value="{{selectedToken.depth}}">
+                <output class="stagecraft-range-val" for="sc-tok-depth">{{selectedToken.depthPct}}</output>
+              </div>
+            </div>
+          {{/if}}
+
           <details class="stagecraft-fold" {{#if activePlane.reflection.enabled}}open{{/if}}>
             <summary>
               <span>Reflections</span>
@@ -389,11 +407,15 @@
           </div>
         </div>
 
-        <details class="stagecraft-fold">
-          <summary><span>Floor Grid &amp; Templates</span></summary>
+        <details class="stagecraft-fold" open>
+          <summary><span>Controls &amp; Grid</span></summary>
           <div class="stagecraft-fold-body">
             <div class="stagecraft-toggle-grid">
-              <label class="stagecraft-check-pill"><input type="checkbox" data-path="tacticalOverlay.showGridOnPlane" {{#if config.tacticalOverlay.showGridOnPlane}}checked{{/if}}><span>Grid</span></label>
+              <label class="stagecraft-check-pill" title="WASD / Arrows step toward horizon & along tilted plane; Q/E changes elevation"><input type="checkbox" data-path="navigation.perspectiveKeys" {{#if config.navigation.perspectiveKeys}}checked{{/if}}><span>WASD Horizon</span></label>
+              <label class="stagecraft-check-pill" title="Keep dragged tokens from going past the horizon into the sky"><input type="checkbox" data-path="navigation.clampToPlane" {{#if config.navigation.clampToPlane}}checked{{/if}}><span>Clamp Horizon</span></label>
+              <label class="stagecraft-check-pill" title="Snap mouse drops onto perspective plane squares"><input type="checkbox" data-path="navigation.snapToPerspectiveGrid" {{#if config.navigation.snapToPerspectiveGrid}}checked{{/if}}><span>Snap Plane</span></label>
+              <label class="stagecraft-check-pill" title="Hide Foundry's mismatched flat 2D grid while 2.5D is active"><input type="checkbox" data-path="tacticalOverlay.hideFlatGrid" {{#if config.tacticalOverlay.hideFlatGrid}}checked{{/if}}><span>Hide 2D Grid</span></label>
+              <label class="stagecraft-check-pill"><input type="checkbox" data-path="tacticalOverlay.showGridOnPlane" {{#if config.tacticalOverlay.showGridOnPlane}}checked{{/if}}><span>3D Grid</span></label>
               <label class="stagecraft-check-pill"><input type="checkbox" data-path="tacticalOverlay.projectRulerOnPlane" {{#if config.tacticalOverlay.projectRulerOnPlane}}checked{{/if}}><span>Rulers</span></label>
               <label class="stagecraft-check-pill"><input type="checkbox" data-path="tacticalOverlay.projectTemplatesOnPlane" {{#if config.tacticalOverlay.projectTemplatesOnPlane}}checked{{/if}}><span>Templates</span></label>
             </div>

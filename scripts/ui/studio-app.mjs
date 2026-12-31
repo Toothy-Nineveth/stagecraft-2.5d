@@ -14,6 +14,8 @@ import {
   getHandlebarsApplicationMixin,
   getSceneRect
 } from "../core/foundry-compat.mjs";
+import { resolveTokenPlane } from "../math/plane-solver.mjs";
+import { computePerspectiveStep } from "../tools/plane-navigation.mjs";
 
 const ApplicationV2 = getApplicationV2();
 const HandlebarsApplicationMixin = getHandlebarsApplicationMixin();
@@ -57,7 +59,9 @@ export class StagecraftStudioApp extends HandlebarsApplicationMixin(ApplicationV
       testWobble: StagecraftStudioApp._onTestWobble,
       testFlip: StagecraftStudioApp._onTestFlip,
       testProne: StagecraftStudioApp._onTestProne,
-      testFade: StagecraftStudioApp._onTestFade
+      testFade: StagecraftStudioApp._onTestFade,
+      nudgeToken: StagecraftStudioApp._onNudgeToken,
+      nudgeElev: StagecraftStudioApp._onNudgeElev
     }
   };
 
@@ -86,10 +90,29 @@ export class StagecraftStudioApp extends HandlebarsApplicationMixin(ApplicationV
     const editorMode = this.controller.canvasEditor?.mode ?? EDITOR_MODES.NONE;
     const linkedSet = new Set((activePlane?.links ?? []).map((l) => l.targetPlaneId ?? l));
 
+    let selectedToken = null;
+    const tok = canvas?.tokens?.controlled?.[0];
+    if (tok) {
+      const stage = this.controller.stageRenderer;
+      const cx = tok.x + (tok.w || 100) * 0.5;
+      const cy = tok.y + (tok.h || 100) * 0.5;
+      const elev = Number(tok.document?.elevation) || 0;
+      const match = resolveTokenPlane(cx, cy, elev, stage.planes, stage.getCutout(tok.id)?.lastPlaneId);
+      const depth = match ? Number(match.depth.toFixed(2)) : 0.5;
+      selectedToken = {
+        id: tok.id,
+        name: tok.name,
+        depth,
+        depthPct: `${Math.round(depth * 100)}%`,
+        elevLabel: `${elev >= 0 ? "+" : ""}${elev}ft`
+      };
+    }
+
     return {
       ...context,
       config,
       activePlane,
+      selectedToken,
       isPlanesTab: this.activeTab === "planes",
       isDepthTab: this.activeTab === "depth",
       isLightingTab: this.activeTab === "lighting",
@@ -164,8 +187,57 @@ export class StagecraftStudioApp extends HandlebarsApplicationMixin(ApplicationV
       cb.addEventListener("click", (ev) => ev.stopPropagation(), { signal });
     }
 
+    // live depth scrubber walks selected token toward/away from horizon smoothly
+    const depthSlider = root.querySelector('[data-token-depth="true"]');
+    if (depthSlider) {
+      let depthTimer = null;
+      const commitDepth = async () => {
+        const tok = canvas?.tokens?.controlled?.[0];
+        if (!tok) return;
+        await this.controller.planeNav.setTokenDepth(tok, {
+          depth: Number(depthSlider.value),
+          planeId: this.selectedPlaneId
+        });
+      };
+      depthSlider.addEventListener("input", () => {
+        clearTimeout(depthTimer);
+        depthTimer = setTimeout(commitDepth, 110);
+      }, { signal });
+      depthSlider.addEventListener("change", () => {
+        clearTimeout(depthTimer);
+        commitDepth();
+      }, { signal });
+      signal.addEventListener("abort", () => clearTimeout(depthTimer), { once: true });
+    }
+
     root.addEventListener("input", (ev) => this._handleFieldMutation(ev, true), { signal });
     root.addEventListener("change", (ev) => this._handleFieldMutation(ev, false), { signal });
+  }
+
+  // patch depth slider & elev badge in place so WASD updates live without nuking slider drag
+  syncSelectedTokenReadout() {
+    const root = this.element;
+    if (!this.rendered || !root) return;
+    const tok = canvas?.tokens?.controlled?.[0];
+    if (!tok) return;
+
+    const slider = root.querySelector('[data-token-depth="true"]');
+    if (slider && document.activeElement !== slider) {
+      const stage = this.controller.stageRenderer;
+      const cx = tok.x + (tok.w || 100) * 0.5;
+      const cy = tok.y + (tok.h || 100) * 0.5;
+      const elev = Number(tok.document?.elevation) || 0;
+      const match = resolveTokenPlane(cx, cy, elev, stage.planes, stage.getCutout(tok.id)?.lastPlaneId);
+      if (match) {
+        const d = Number(match.depth.toFixed(2));
+        slider.value = String(d);
+        slider.style.setProperty("--control-value", String(d));
+        const out = root.querySelector('output[for="sc-tok-depth"]');
+        if (out) out.textContent = `${Math.round(d * 100)}%`;
+      }
+      const elevEl = root.querySelector('[data-token-elev="true"]');
+      if (elevEl) elevEl.textContent = `${elev >= 0 ? "+" : ""}${elev}ft`;
+    }
   }
 
   async _onClose(options) {
@@ -177,6 +249,7 @@ export class StagecraftStudioApp extends HandlebarsApplicationMixin(ApplicationV
   }
 
   _formatRangeOutput(id, val) {
+    if (id === "sc-tok-depth") return `${Math.round(Number(val) * 100)}%`;
     if (id === "sc-plane-refscale") return `${Number(val).toFixed(2)}×`;
     if (id === "sc-sun-az" || id === "sc-sun-alt") return `${Math.round(Number(val))}°`;
     if (id === "sc-fade-ms") return `${Math.round(Number(val))}ms`;
@@ -421,5 +494,34 @@ export class StagecraftStudioApp extends HandlebarsApplicationMixin(ApplicationV
     if (!c) return;
     c.fadeAlpha = 0;
     c.triggerFade(1);
+  }
+
+  static async _onNudgeToken(_ev, target) {
+    const tok = canvas?.tokens?.controlled?.[0];
+    if (!tok?.isOwner) return;
+    const stage = this.controller.stageRenderer;
+    const res = computePerspectiveStep({
+      canvasX: tok.x + (tok.w || 100) * 0.5,
+      canvasY: tok.y + (tok.h || 100) * 0.5,
+      elevation: Number(tok.document.elevation) || 0,
+      dvSquares: Number(target.dataset.dv) || 0,
+      compiledPlanes: stage.planes,
+      preferredPlaneId: stage.getCutout(tok.id)?.lastPlaneId,
+      clampToPlane: stage.config?.navigation?.clampToPlane !== false
+    });
+    if (!res) return;
+    await tok.document.update({
+      x: Math.round(res.x - (tok.w || 100) * 0.5),
+      y: Math.round(res.y - (tok.h || 100) * 0.5)
+    }, { stagecraftNav: true });
+    this.render();
+  }
+
+  static async _onNudgeElev(_ev, target) {
+    const tok = canvas?.tokens?.controlled?.[0];
+    if (!tok?.isOwner) return;
+    const delta = Number(target.dataset.delev) || 0;
+    await tok.document.update({ elevation: (Number(tok.document.elevation) || 0) + delta }, { stagecraftNav: true });
+    this.render();
   }
 }

@@ -1,6 +1,9 @@
-// pixi v7 glsl es 100 shaders — angle/d3d11 hates pow(0) and unclamped uvs
+// pixi v7 webgl shaders — DO NOT share uniforms w/ vertex shader or ANGLE fails link on precision mismatch!!
+// pass vPixelSize as varying + validate link against live gl so tokens can NEVER silently vanish again rahhhh
 
 import { REFLECTION_TYPES } from "../core/constants.mjs";
+
+const _shaderValidationCache = new Map();
 
 export function hexToRgbArray(hex, fallback = [1, 1, 1]) {
   if (typeof hex !== "string") return fallback;
@@ -26,13 +29,40 @@ export function rgbArrayToInt(rgb) {
   return (r << 16) | (g << 8) | b;
 }
 
-export const PAPER_CUTOUT_FRAGMENT = /* glsl */ `
-precision mediump float;
+// explicit vertex shader passes vPixelSize so fragment NEVER declares inputSize (kills ANGLE precision link errors dead)
+export const STAGE_FILTER_VERTEX = /* glsl */ `precision highp float;
+
+attribute vec2 aVertexPosition;
+uniform mat3 projectionMatrix;
+uniform vec4 inputSize;
+uniform vec4 outputFrame;
 
 varying vec2 vTextureCoord;
+varying vec2 vPixelSize;
+
+vec4 filterVertexPosition(void) {
+  vec2 position = aVertexPosition * max(outputFrame.zw, vec2(0.0)) + outputFrame.xy;
+  return vec4((projectionMatrix * vec3(position, 1.0)).xy, 0.0, 1.0);
+}
+
+vec2 filterTextureCoord(void) {
+  return aVertexPosition * (outputFrame.zw * inputSize.zw);
+}
+
+void main(void) {
+  gl_Position = filterVertexPosition();
+  vTextureCoord = filterTextureCoord();
+  vPixelSize = inputSize.zw;
+}
+`;
+
+export const PAPER_CUTOUT_FRAGMENT = /* glsl */ `precision highp float;
+
+varying vec2 vTextureCoord;
+varying vec2 vPixelSize;
+
 uniform sampler2D uSampler;
-uniform vec4 inputSize;
-uniform vec4 filterClamp;
+uniform vec4 inputClamp;
 
 uniform float uTime;
 uniform float uBoilEnabled;
@@ -70,12 +100,12 @@ float scNoise(vec2 p) {
 }
 
 vec4 sampleClamped(vec2 uv) {
-  return texture2D(uSampler, clamp(uv, filterClamp.xy, filterClamp.zw));
+  return texture2D(uSampler, clamp(uv, inputClamp.xy, inputClamp.zw));
 }
 
 void main(void) {
-  vec2 pxSize = inputSize.zw;
-  vec2 normUV = (vTextureCoord - filterClamp.xy) / max(vec2(0.0001), filterClamp.zw - filterClamp.xy);
+  vec2 pxSize = vPixelSize;
+  vec2 normUV = (vTextureCoord - inputClamp.xy) / max(vec2(0.0001), inputClamp.zw - inputClamp.xy);
 
   // stepped time for hand-drawn line boil wobble
   float qStep = floor(uTime * max(1.0, uBoilFps));
@@ -148,13 +178,13 @@ void main(void) {
 }
 `;
 
-export const REFLECTION_FRAGMENT = /* glsl */ `
-precision mediump float;
+export const REFLECTION_FRAGMENT = /* glsl */ `precision highp float;
 
 varying vec2 vTextureCoord;
+varying vec2 vPixelSize;
+
 uniform sampler2D uSampler;
-uniform vec4 inputSize;
-uniform vec4 filterClamp;
+uniform vec4 inputClamp;
 
 uniform float uTime;
 uniform float uMode; // 1=water 2=floor 3=marble 4=wet
@@ -192,8 +222,8 @@ float rfFbm(vec2 p) {
 }
 
 void main(void) {
-  vec2 span = max(vec2(0.0001), filterClamp.zw - filterClamp.xy);
-  vec2 normUV = (vTextureCoord - filterClamp.xy) / span;
+  vec2 span = max(vec2(0.0001), inputClamp.zw - inputClamp.xy);
+  vec2 normUV = (vTextureCoord - inputClamp.xy) / span;
   vec2 uv = vTextureCoord;
 
   float maskFactor = 1.0;
@@ -205,23 +235,23 @@ void main(void) {
     float t = uTime * max(0.1, uRippleSpeed);
     float w1 = sin(normUV.y * 44.0 - t * 3.8 + normUV.x * 6.0);
     float w2 = sin(normUV.y * 92.0 + t * 2.4 - normUV.x * 11.0) * 0.45;
-    uv.x += (w1 + w2) * (1.5 + normUV.y * 5.5) * uRippleStrength * inputSize.z;
-    uv.y += cos(normUV.y * 36.0 - t * 3.1) * 0.9 * uRippleStrength * inputSize.w;
+    uv.x += (w1 + w2) * (1.5 + normUV.y * 5.5) * uRippleStrength * vPixelSize.x;
+    uv.y += cos(normUV.y * 36.0 - t * 3.1) * 0.9 * uRippleStrength * vPixelSize.y;
     distFade = pow(yFadeBase, 1.05);
   } else if (uMode < 2.5) {
     distFade = pow(yFadeBase, 1.45);
   } else if (uMode < 3.5) {
     float vein = sin((normUV.x * 8.0 + normUV.y * 5.0) + rfFbm(normUV * 6.5) * 4.2);
     maskFactor = 0.72 + 0.28 * smoothstep(-0.2, 0.8, vein);
-    uv.x += (rfNoise(normUV * 16.0) - 0.5) * 1.4 * inputSize.z;
+    uv.x += (rfNoise(normUV * 16.0) - 0.5) * 1.4 * vPixelSize.x;
     distFade = pow(yFadeBase, 1.35);
   } else {
     maskFactor = smoothstep(0.32, 0.66, rfFbm(normUV * 4.5 + vec2(1.7, 3.1)));
-    uv.x += (rfNoise(normUV * 42.0 + vec2(0.0, uTime * 0.6)) - 0.5) * 2.4 * uRippleStrength * inputSize.z;
+    uv.x += (rfNoise(normUV * 42.0 + vec2(0.0, uTime * 0.6)) - 0.5) * 2.4 * uRippleStrength * vPixelSize.x;
     distFade = pow(yFadeBase, 1.15);
   }
 
-  vec4 tex = texture2D(uSampler, clamp(uv, filterClamp.xy, filterClamp.zw));
+  vec4 tex = texture2D(uSampler, clamp(uv, inputClamp.xy, inputClamp.zw));
   float a = tex.a;
   vec3 rgb = a > 0.001 ? (tex.rgb / a) : vec3(0.0);
   rgb = mix(rgb, rgb * uTint, 0.42);
@@ -230,24 +260,76 @@ void main(void) {
 }
 `;
 
-export const SHADOW_SILHOUETTE_FRAGMENT = /* glsl */ `
-precision mediump float;
+export const SHADOW_SILHOUETTE_FRAGMENT = /* glsl */ `precision highp float;
 
 varying vec2 vTextureCoord;
+varying vec2 vPixelSize;
+
 uniform sampler2D uSampler;
-uniform vec4 filterClamp;
+uniform vec4 inputClamp;
 
 uniform vec3 uShadowColor;
 uniform float uShadowAlpha;
 
 void main(void) {
-  vec4 tex = texture2D(uSampler, clamp(vTextureCoord, filterClamp.xy, filterClamp.zw));
-  vec2 span = max(vec2(0.0001), filterClamp.zw - filterClamp.xy);
-  float normY = clamp((vTextureCoord.y - filterClamp.y) / span.y, 0.0, 1.0);
+  vec4 tex = texture2D(uSampler, clamp(vTextureCoord, inputClamp.xy, inputClamp.zw));
+  vec2 span = max(vec2(0.0001), inputClamp.zw - inputClamp.xy);
+  float normY = clamp((vTextureCoord.y - inputClamp.y) / span.y, 0.0, 1.0);
   float finalAlpha = tex.a * clamp(uShadowAlpha, 0.0, 1.0) * mix(0.68, 1.0, normY);
   gl_FragColor = vec4(uShadowColor * finalAlpha, finalAlpha);
 }
 `;
+
+// pre-flight gl link check once per shader so a cursed driver falls back instead of invisibility
+export function validateFilterShaders(name, vertSrc, fragSrc, glOverride = null) {
+  const gl = glOverride ?? globalThis.canvas?.app?.renderer?.gl ?? null;
+  if (!gl || typeof gl.createProgram !== "function") return true;
+
+  const cacheKey = `${name}:${gl._scId ?? (gl._scId = Math.random())}`;
+  if (_shaderValidationCache.has(cacheKey)) return _shaderValidationCache.get(cacheKey);
+
+  let vs = null, fs = null, prog = null;
+  try {
+    vs = gl.createShader(gl.VERTEX_SHADER);
+    gl.shaderSource(vs, vertSrc);
+    gl.compileShader(vs);
+    if (!gl.getShaderParameter(vs, gl.COMPILE_STATUS)) {
+      console.error(`[stagecraft-25d] ${name} vertex shader ate shit:`, gl.getShaderInfoLog(vs));
+      _shaderValidationCache.set(cacheKey, false);
+      return false;
+    }
+
+    fs = gl.createShader(gl.FRAGMENT_SHADER);
+    gl.shaderSource(fs, fragSrc);
+    gl.compileShader(fs);
+    if (!gl.getShaderParameter(fs, gl.COMPILE_STATUS)) {
+      console.error(`[stagecraft-25d] ${name} fragment shader ate shit:`, gl.getShaderInfoLog(fs));
+      _shaderValidationCache.set(cacheKey, false);
+      return false;
+    }
+
+    prog = gl.createProgram();
+    gl.attachShader(prog, vs);
+    gl.attachShader(prog, fs);
+    gl.linkProgram(prog);
+    if (!gl.getProgramParameter(prog, gl.LINK_STATUS)) {
+      console.error(`[stagecraft-25d] ${name} program link ate shit:`, gl.getProgramInfoLog(prog));
+      _shaderValidationCache.set(cacheKey, false);
+      return false;
+    }
+
+    _shaderValidationCache.set(cacheKey, true);
+    return true;
+  } catch (err) {
+    console.error(`[stagecraft-25d] ${name} gl check blew up:`, err);
+    _shaderValidationCache.set(cacheKey, false);
+    return false;
+  } finally {
+    if (prog) gl.deleteProgram?.(prog);
+    if (vs) gl.deleteShader?.(vs);
+    if (fs) gl.deleteShader?.(fs);
+  }
+}
 
 export function reflectionTypeToMode(type) {
   switch (type) {
@@ -261,7 +343,8 @@ export function reflectionTypeToMode(type) {
 
 export function createShadowSilhouetteFilter() {
   if (!globalThis.PIXI?.Filter) return null;
-  const f = new PIXI.Filter(undefined, SHADOW_SILHOUETTE_FRAGMENT, {
+  if (!validateFilterShaders("shadow", STAGE_FILTER_VERTEX, SHADOW_SILHOUETTE_FRAGMENT)) return null;
+  const f = new PIXI.Filter(STAGE_FILTER_VERTEX, SHADOW_SILHOUETTE_FRAGMENT, {
     uShadowColor: new Float32Array([0.035, 0.05, 0.1]),
     uShadowAlpha: 0.5
   });
@@ -271,7 +354,8 @@ export function createShadowSilhouetteFilter() {
 
 export function createPaperCutoutFilter() {
   if (!globalThis.PIXI?.Filter) return null;
-  const f = new PIXI.Filter(undefined, PAPER_CUTOUT_FRAGMENT, {
+  if (!validateFilterShaders("cutout", STAGE_FILTER_VERTEX, PAPER_CUTOUT_FRAGMENT)) return null;
+  const f = new PIXI.Filter(STAGE_FILTER_VERTEX, PAPER_CUTOUT_FRAGMENT, {
     uTime: 0,
     uBoilEnabled: 0,
     uBoilIntensity: 1.6,
@@ -292,7 +376,8 @@ export function createPaperCutoutFilter() {
 
 export function createReflectionFilter() {
   if (!globalThis.PIXI?.Filter) return null;
-  const f = new PIXI.Filter(undefined, REFLECTION_FRAGMENT, {
+  if (!validateFilterShaders("reflection", STAGE_FILTER_VERTEX, REFLECTION_FRAGMENT)) return null;
+  const f = new PIXI.Filter(STAGE_FILTER_VERTEX, REFLECTION_FRAGMENT, {
     uTime: 0,
     uMode: 1.0,
     uOpacity: 0.45,

@@ -8,6 +8,7 @@ import { StageRenderer } from "./rendering/stage-renderer.mjs";
 import { TacticalProjector } from "./rendering/tactical-projector.mjs";
 import { StageCanvasEditor } from "./tools/canvas-editor.mjs";
 import { StageDragDropHandler } from "./tools/drag-drop.mjs";
+import { PlaneNavigationController, snapCanvasPointToPlane } from "./tools/plane-navigation.mjs";
 import { registerTokenConfigHooks } from "./ui/token-config.mjs";
 import { registerSceneControlButtons } from "./ui/scene-controls.mjs";
 import { StagecraftStudioApp } from "./ui/studio-app.mjs";
@@ -26,6 +27,7 @@ class StagecraftController {
     this.tacticalProjector = new TacticalProjector();
     this.canvasEditor = new StageCanvasEditor(this);
     this.dragDrop = new StageDragDropHandler(this);
+    this.planeNav = new PlaneNavigationController(this);
 
     this.stageRenderer.tacticalProjector = this.tacticalProjector;
     this.stageRenderer.canvasEditor = this.canvasEditor;
@@ -103,7 +105,24 @@ Hooks.once("init", async () => {
       saveSceneConfig: (cfg, scene) => saveSceneConfig(cfg, scene ?? canvas?.scene),
       triggerHitWobble: (token, intensity = 1.0) => controller.triggerHitWobble(token, intensity),
       triggerFade: (token, alpha = 1.0) => controller.triggerFade(token, alpha),
-      projectPointToUV: (x, y, elev = 0) => resolveTokenPlane(x, y, elev, controller.stageRenderer.planes)
+      setTokenDepth: (token, opts) => controller.planeNav.setTokenDepth(token, opts),
+      projectPointToUV: (x, y, elev = 0) => resolveTokenPlane(x, y, elev, controller.stageRenderer.planes),
+      debug: () => {
+        const s = controller.stageRenderer;
+        const rows = [...s.cutouts.values()].map((c) => ({
+          id: c.token.id,
+          name: c.token.name,
+          tex: `${c.sprite.texture?.width}x${c.sprite.texture?.height}`,
+          vis: c.standeeContainer.visible && c.sprite.visible,
+          pos: `${Math.round(c.sprite.x)},${Math.round(c.sprite.y)}`,
+          scale: `${c.sprite.scale.x.toFixed(2)},${c.sprite.scale.y.toFixed(2)}`,
+          alpha: Number(c.fadeAlpha.toFixed(2)),
+          filters: (c.sprite.filters ?? []).length,
+          filterFailed: c._cutoutFilterFailed
+        }));
+        console.table(rows);
+        return { active: s._stageActive, planes: s.planes.length, cutouts: rows };
+      }
     };
   }
 });
@@ -112,6 +131,7 @@ Hooks.on("canvasReady", async () => {
   try {
     await controller.stageRenderer.mount();
     controller.dragDrop.attach();
+    controller.planeNav.attach();
     if (controller.studioApp?.rendered) controller.studioApp.render();
     if (controller.minimapApp?.rendered) controller.minimapApp.render();
   } catch (err) {
@@ -124,6 +144,7 @@ Hooks.on("canvasTearDown", () => {
     // silent: true or ui.controls re-renders mid scene-nuke and breaks shit
     controller.canvasEditor.setMode(EDITOR_MODES.NONE, null, { silent: true });
     controller.dragDrop.detach();
+    controller.planeNav.detach();
     controller.stageRenderer.unmount();
   } catch (err) {
     console.error(`[${MODULE_ID}] canvasTearDown ate shit:`, err);
@@ -156,6 +177,39 @@ Hooks.on("deleteToken", (tokenDoc) => {
   controller.stageRenderer.removeToken(tokenDoc.id);
 });
 
+// clamp dropped tokens inside horizon & optionally snap onto perspective plane grid
+Hooks.on("preUpdateToken", (tokenDoc, changes, options) => {
+  if (options?.stagecraftNav || tokenDoc.parent?.id !== canvas?.scene?.id) return;
+  if (changes.x === undefined && changes.y === undefined) return;
+  const stage = controller.stageRenderer;
+  if (!stage._stageActive || !stage.config?.enabled) return;
+
+  const nav = stage.config.navigation ?? {};
+  if (!nav.clampToPlane && !nav.snapToPerspectiveGrid) return;
+
+  const placeable = tokenDoc.object ?? canvas?.tokens?.get(tokenDoc.id);
+  const w = placeable?.w || canvas?.grid?.size || 100;
+  const h = placeable?.h || canvas?.grid?.size || 100;
+  const cx = (changes.x ?? tokenDoc.x) + w * 0.5;
+  const cy = (changes.y ?? tokenDoc.y) + h * 0.5;
+  const cutout = stage.getCutout(tokenDoc.id);
+
+  const snapped = snapCanvasPointToPlane({
+    canvasX: cx,
+    canvasY: cy,
+    elevation: changes.elevation ?? tokenDoc.elevation ?? 0,
+    compiledPlanes: stage.planes,
+    preferredPlaneId: cutout?.lastPlaneId,
+    snapGrid: Boolean(nav.snapToPerspectiveGrid),
+    clampHorizon: nav.clampToPlane !== false
+  });
+
+  if (snapped) {
+    changes.x = Math.round(snapped.x - w * 0.5);
+    changes.y = Math.round(snapped.y - h * 0.5);
+  }
+});
+
 Hooks.on("updateToken", async (tokenDoc, changes, _opts, userId) => {
   if (tokenDoc.parent?.id !== canvas?.scene?.id) return;
   const placeable = tokenDoc.object ?? canvas?.tokens?.get(tokenDoc.id);
@@ -164,6 +218,14 @@ Hooks.on("updateToken", async (tokenDoc, changes, _opts, userId) => {
   if (!cutout) return;
 
   if (changes?.flags?.[MODULE_ID] || changes?.texture) await cutout.refreshTextures();
+
+  if (
+    (changes.x !== undefined || changes.y !== undefined || changes.elevation !== undefined)
+    && placeable?.controlled
+    && controller.studioApp?.rendered
+  ) {
+    controller.studioApp.syncSelectedTokenReadout();
+  }
 
   // auto-snap elevation when walking up sloped stairs/curbs
   if (
@@ -209,6 +271,7 @@ Hooks.on("moveToken", (tokenDoc, movement) => {
 });
 
 Hooks.on("controlToken", (token, controlled) => {
+  if (controller.studioApp?.rendered) controller.studioApp.render();
   if (!controlled || !controller.stageRenderer.config?.enabled) return;
   if (controller.stageRenderer.config.cutoutDefaults?.wobbleOnSelectEnabled === false) return;
   controller.stageRenderer.getCutout(token.id)?.triggerWobble({ strength: 0.14, flash: 0, squash: 0.06 });

@@ -25,15 +25,18 @@ import {
 } from "../scripts/math/plane-solver.mjs";
 
 import {
+  STAGE_FILTER_VERTEX,
   PAPER_CUTOUT_FRAGMENT,
   REFLECTION_FRAGMENT,
   SHADOW_SILHOUETTE_FRAGMENT,
+  validateFilterShaders,
   hexToRgbArray,
   rgbArrayToInt,
   reflectionTypeToMode
 } from "../scripts/rendering/shaders.mjs";
 
 import { evaluateLightFlicker, rgbToHex } from "../scripts/rendering/ambient-sampler.mjs";
+import { computePerspectiveStep, snapCanvasPointToPlane } from "../scripts/tools/plane-navigation.mjs";
 import { createDefaultPlane, createDefaultSceneConfig } from "../scripts/core/scene-data.mjs";
 import { REFLECTION_TYPES, FLICKER_TYPES } from "../scripts/core/constants.mjs";
 
@@ -297,7 +300,14 @@ test("Tactical shapes (circle, cone, rect, ray) generate valid perspective-proje
 // 4. Shaders, Color Utilities, Manifest, Templates & Foundry v13+ Audit
 // -----------------------------------------------------------------------------
 
-test("GLSL ES 100 shaders have balanced braces, required PixiJS v7 uniforms, and filterClamp safety", () => {
+test("GLSL ES 100 shaders have zero vertex/fragment uniform collisions, PixiJS v7 inputClamp, and safe link validation", () => {
+  const extractUniforms = (src) =>
+    new Set([...src.matchAll(/\buniform\s+(?:lowp|mediump|highp\s+)?\w+\s+(\w+)\s*;/g)].map((m) => m[1]));
+
+  const vertUniforms = extractUniforms(STAGE_FILTER_VERTEX);
+  assert.ok(vertUniforms.has("inputSize") && vertUniforms.has("outputFrame"));
+  assert.ok(STAGE_FILTER_VERTEX.includes("varying vec2 vPixelSize;"));
+
   const shaders = [
     ["PAPER_CUTOUT_FRAGMENT", PAPER_CUTOUT_FRAGMENT],
     ["REFLECTION_FRAGMENT", REFLECTION_FRAGMENT],
@@ -307,13 +317,42 @@ test("GLSL ES 100 shaders have balanced braces, required PixiJS v7 uniforms, and
   for (const [name, src] of shaders) {
     assert.ok(src.includes("varying vec2 vTextureCoord;"), `${name} missing vTextureCoord`);
     assert.ok(src.includes("uniform sampler2D uSampler;"), `${name} missing uSampler`);
-    assert.ok(src.includes("uniform vec4 filterClamp;"), `${name} missing filterClamp`);
+    assert.ok(src.includes("uniform vec4 inputClamp;"), `${name} missing PixiJS v7 inputClamp`);
+    assert.ok(!src.includes("filterClamp"), `${name} MUST NOT use legacy filterClamp`);
+    assert.ok(src.startsWith("precision highp float;"), `${name} must start with precision highp float so pixi setPrecision does not prepend mediump`);
     assert.ok(src.includes("gl_FragColor"), `${name} missing gl_FragColor`);
+
+    // zero shared uniforms w/ vertex shader -> ANGLE precision-mismatch link failure is impossible!
+    const fragUniforms = extractUniforms(src);
+    for (const u of fragUniforms) {
+      assert.equal(vertUniforms.has(u), false, `${name} MUST NOT redeclare vertex uniform '${u}' (breaks ANGLE linker!)`);
+    }
 
     const openBraces = (src.match(/\{/g) || []).length;
     const closeBraces = (src.match(/\}/g) || []).length;
     assert.equal(openBraces, closeBraces, `${name} has unbalanced braces`);
   }
+
+  // mock gl link-guard catches broken drivers and cleans up gl handles
+  let deleted = 0;
+  const makeMockGl = (linkOk) => ({
+    VERTEX_SHADER: 1, FRAGMENT_SHADER: 2, COMPILE_STATUS: 3, LINK_STATUS: 4,
+    createShader: () => ({}),
+    shaderSource() {},
+    compileShader() {},
+    getShaderParameter: () => true,
+    getShaderInfoLog: () => "",
+    createProgram: () => ({}),
+    attachShader() {},
+    linkProgram() {},
+    getProgramParameter: () => linkOk,
+    getProgramInfoLog: () => (linkOk ? "" : "mock link err"),
+    deleteProgram() { deleted++; },
+    deleteShader() { deleted++; }
+  });
+  assert.equal(validateFilterShaders("test-ok", STAGE_FILTER_VERTEX, PAPER_CUTOUT_FRAGMENT, makeMockGl(true)), true);
+  assert.equal(validateFilterShaders("test-fail", STAGE_FILTER_VERTEX, PAPER_CUTOUT_FRAGMENT, makeMockGl(false)), false);
+  assert.equal(deleted, 6, "Must clean up temp GL shaders & program after validation");
 
   assert.deepEqual(hexToRgbArray("#ffffff"), [1, 1, 1]);
   assert.equal(rgbArrayToInt([1, 0, 0]), 0xff0000);
@@ -321,6 +360,82 @@ test("GLSL ES 100 shaders have balanced braces, required PixiJS v7 uniforms, and
   assert.equal(reflectionTypeToMode(REFLECTION_TYPES.WATER), 1.0);
   assert.equal(reflectionTypeToMode(REFLECTION_TYPES.MARBLE), 3.0);
   assert.ok(evaluateLightFlicker(FLICKER_TYPES.TORCH, 1.5, 0) > 0.5);
+});
+
+test("Perspective navigation walks tokens smoothly toward tilted horizon, hands off across linked planes, and clamps sky drops", () => {
+  // dutch-angle ocean horizon (tilted plane like the user's scene!)
+  const ocean = createDefaultPlane({ x: 0, y: 0, width: 1600, height: 900 }, {
+    id: "ocean",
+    corners: [
+      { x: 260, y: 390 },
+      { x: 1380, y: 240 },
+      { x: 1580, y: 890 },
+      { x: 20, y: 890 }
+    ],
+    worldWidth: 10,
+    worldHeight: 12
+  });
+  const pier = createDefaultPlane({ x: 0, y: 0, width: 1600, height: 900 }, {
+    id: "pier",
+    corners: [
+      { x: 1380, y: 240 },
+      { x: 1580, y: 220 },
+      { x: 1740, y: 890 },
+      { x: 1580, y: 890 }
+    ],
+    worldWidth: 4,
+    worldHeight: 12
+  });
+  ocean.links = [{ targetPlaneId: "pier" }];
+  const compiled = compilePlanes({ planes: [ocean, pier] }, 100);
+
+  // start near foreground and march 15 steps toward the horizon (dv = -1)
+  let pt = compiled[0].uvToCanvas(0.5, 0.85);
+  let prevScale = compiled[0].getScaleAtUV(0.5, 0.85);
+  let lastDepth = 0;
+  for (let i = 0; i < 15; i++) {
+    const step = computePerspectiveStep({
+      canvasX: pt.x,
+      canvasY: pt.y,
+      dvSquares: -1,
+      compiledPlanes: compiled,
+      preferredPlaneId: "ocean",
+      clampToPlane: true
+    });
+    assert.ok(step, `Step ${i} returned valid destination`);
+    const nextScale = compiled[0].getScaleAtUV(step.u, step.v);
+    assert.ok(nextScale <= prevScale + 1e-6, "Walking toward horizon shrinks or holds scale");
+    assert.ok(step.v >= 0.02 - 1e-6, "Never crosses past horizon clamp");
+    pt = { x: step.x, y: step.y };
+    prevScale = nextScale;
+    lastDepth = step.depth;
+  }
+  assert.ok(lastDepth >= 0.97, `Expected token to reach horizon (~0.98), got ${lastDepth}`);
+
+  // drop token way up in the sky (past vanishing line) -> clamps cleanly onto far horizon edge
+  const skyDrop = snapCanvasPointToPlane({
+    canvasX: 800,
+    canvasY: 20,
+    compiledPlanes: compiled,
+    preferredPlaneId: "ocean",
+    clampHorizon: true,
+    snapGrid: false
+  });
+  assert.ok(skyDrop, "Sky drop must clamp back onto horizon edge instead of disappearing");
+  assert.ok(skyDrop.v >= 0.019 && skyDrop.v <= 0.03, `Expected clamped horizon v ~0.02, got ${skyDrop.v}`);
+
+  // snap onto perspective grid square center
+  const midPt = compiled[0].uvToCanvas(0.32, 0.61);
+  const snapped = snapCanvasPointToPlane({
+    canvasX: midPt.x,
+    canvasY: midPt.y,
+    compiledPlanes: compiled,
+    preferredPlaneId: "ocean",
+    snapGrid: true,
+    clampHorizon: true
+  });
+  assert.ok(snapped, "Grid snap returns valid point");
+  assert.ok(Math.abs(snapped.u - 0.35) < 1e-5, `Expected u snapped to 0.35, got ${snapped.u}`);
 });
 
 test("module.json, lang/en.json, and Handlebars templates are valid and Foundry v13+ compliant", () => {
@@ -514,7 +629,7 @@ test("End-to-end Foundry v13+ runtime simulation: mount, 60fps tick, prone flatt
     opacity: 1
   });
 
-  const makeMockToken = (id, x, y, elev, extraFlags = {}, prone = false) => ({
+  const makeMockToken = (id, x, y, elev, extraFlags = {}, prone = false, controlled = false) => ({
     id,
     name: id,
     x,
@@ -522,8 +637,11 @@ test("End-to-end Foundry v13+ runtime simulation: mount, 60fps tick, prone flatt
     w: 100,
     h: 100,
     visible: true,
+    controlled,
+    hover: false,
     destroyed: false,
-    mesh: { renderable: true, alpha: 1 },
+    mesh: { renderable: true, alpha: 1, texture: REAL_TEX },
+    border: { alpha: 1 },
     hitArea: new MockRectangle(0, 0, 100, 100),
     actor: { statuses: new Set(prone ? ["prone"] : []), prototypeToken: { flags: {} } },
     document: {
@@ -540,9 +658,9 @@ test("End-to-end Foundry v13+ runtime simulation: mount, 60fps tick, prone flatt
     }
   });
 
-  const tokBehind = makeMockToken("tok-behind", 700, 560, 0, { floatEnabled: true }, false);
-  const tokFlying = makeMockToken("tok-flying", 720, 570, 20, {}, false);
-  const tokProne  = makeMockToken("tok-prone",  760, 720, 0, {}, true);
+  const tokBehind = makeMockToken("tok-behind", 700, 560, 0, { floatEnabled: true }, false, true);
+  const tokFlying = makeMockToken("tok-flying", 720, 570, 20, {}, false, false);
+  const tokProne  = makeMockToken("tok-prone",  760, 720, 0, {}, true, false);
 
   const primaryGroup = new MockContainer();
   primaryGroup.zIndex = 0;
@@ -553,6 +671,7 @@ test("End-to-end Foundry v13+ runtime simulation: mount, 60fps tick, prone flatt
   environmentGroup.sortableChildren = true;
   environmentGroup.addChild(primaryGroup, effectsGroup);
   const controlsLayer = new MockContainer();
+  const flatGridLayer = { alpha: 1 };
 
   let savedFlagConfig = null;
 
@@ -583,6 +702,7 @@ test("End-to-end Foundry v13+ runtime simulation: mount, 60fps tick, prone flatt
     primary: primaryGroup,
     effects: Object.assign(effectsGroup, { lightSources: [], darknessSources: [] }),
     controls: Object.assign(controlsLayer, { ruler: { waypoints: [] } }),
+    interface: { grid: flatGridLayer },
     stage: { scale: { x: 1, y: 1 } },
     canvasCoordinatesFromClient: ({ x, y }) => ({ x, y }),
     grid: { size: 100 },
@@ -688,9 +808,12 @@ test("End-to-end Foundry v13+ runtime simulation: mount, 60fps tick, prone flatt
     assert.equal(cProne.proneMesh.visible, true);
     assert.ok(cProne.proneMesh._pos.updated > 0, "Prone mesh vertices were projected onto perspective floor");
 
-    // 4. Native flat meshes suppressed while 2.5D active
+    // 4. Native flat meshes, flat 2D border & flat 2D grid suppressed; perspective selection ring shown
     assert.equal(tokBehind.mesh.renderable, false);
     assert.equal(tokProne.mesh.renderable, false);
+    assert.equal(tokBehind.border.alpha, 0, "Flat yellow Foundry token border hidden while 2.5D active");
+    assert.equal(cBehind.selectionRingGfx.visible, true, "Perspective floor selection ring shown on controlled token");
+    assert.equal(flatGridLayer.alpha, 0, "Mismatched flat 2D grid hidden while 2.5D active");
 
     // 5. Flying token lifted up + drew elevation plumb guide + soared ABOVE short parked car!
     assert.equal(cFlying.elevationPlumbGfx.visible, true);
@@ -738,11 +861,13 @@ test("End-to-end Foundry v13+ runtime simulation: mount, 60fps tick, prone flatt
     assert.equal(savedFlagConfig.planes[0].corners[0].x, origTL.x + 80);
     assert.equal(savedFlagConfig.planes[0].corners[0].y, origTL.y + 45);
 
-    // 10. Unmount cleanly restores native Foundry meshes & removes ticker & layers
+    // 10. Unmount cleanly restores native Foundry meshes, borders, flat grid & removes ticker & layers
     renderer.unmount();
     assert.equal(tickerFns.length, 0);
     assert.equal(tokBehind.mesh.renderable, true);
     assert.equal(tokProne.mesh.renderable, true);
+    assert.equal(tokBehind.border.alpha, 1, "Native token border alpha restored on unmount");
+    assert.equal(flatGridLayer.alpha, 1, "Native 2D grid restored on unmount");
     assert.equal(environmentGroup.children.length, 2, "Environment restored cleanly on unmount");
     assert.equal(controlsLayer.children.length, 0, "Editor layer removed cleanly on unmount");
   } finally {

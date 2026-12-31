@@ -348,6 +348,14 @@ export class StageCanvasEditor {
         }
       });
       this._addLabel(planeData.name, cx, cy - 18 * invZ, 0xffffff, invZ);
+      if (isSelected) {
+        const farMidX = (corners[0].x + corners[1].x) * 0.5;
+        const farMidY = (corners[0].y + corners[1].y) * 0.5;
+        const nearMidX = (corners[2].x + corners[3].x) * 0.5;
+        const nearMidY = (corners[2].y + corners[3].y) * 0.5;
+        this._addLabel("▲ HORIZON (FAR)", farMidX, farMidY - 22 * invZ, 0xfbbf24, invZ);
+        this._addLabel("▼ CAMERA (NEAR)", nearMidX, nearMidY + 22 * invZ, 0x38bdf8, invZ);
+      }
     }
   }
 
