@@ -1,5 +1,44 @@
 import { ProjectivePlane } from "./homography.mjs";
 
+export function isPointInPolygon(x, y, poly) {
+  if (!Array.isArray(poly) || poly.length < 3) return false;
+  let inside = false;
+  for (let i = 0, j = poly.length - 1; i < poly.length; j = i++) {
+    const xi = poly[i].x, yi = poly[i].y;
+    const xj = poly[j].x, yj = poly[j].y;
+    const intersect = ((yi > y) !== (yj > y))
+      && (x < ((xj - xi) * (y - yi)) / ((yj - yi) || 1e-9) + xi);
+    if (intersect) inside = !inside;
+  }
+  return inside;
+}
+
+export function closestPointOnPolygon(x, y, poly) {
+  if (!Array.isArray(poly) || poly.length < 3) return { x, y };
+  if (isPointInPolygon(x, y, poly)) return { x, y };
+  let bestX = poly[0].x;
+  let bestY = poly[0].y;
+  let bestDist2 = Infinity;
+  const n = poly.length;
+  for (let i = 0; i < n; i++) {
+    const a = poly[i];
+    const b = poly[(i + 1) % n];
+    const dx = b.x - a.x;
+    const dy = b.y - a.y;
+    const len2 = dx * dx + dy * dy;
+    const t = len2 > 1e-8 ? Math.min(1, Math.max(0, ((x - a.x) * dx + (y - a.y) * dy) / len2)) : 0;
+    const px = a.x + dx * t;
+    const py = a.y + dy * t;
+    const d2 = (x - px) * (x - px) + (y - py) * (y - py);
+    if (d2 < bestDist2) {
+      bestDist2 = d2;
+      bestX = px;
+      bestY = py;
+    }
+  }
+  return { x: bestX, y: bestY };
+}
+
 export function compilePlanes(sceneConfig, gridSize = 100) {
   const planes = [];
   for (const p of sceneConfig?.planes ?? []) {
@@ -26,18 +65,26 @@ export function resolveTokenPlane(x, y, tokenElevation, compiledPlanes, preferre
   }
 
   for (const plane of compiledPlanes) {
+    if (plane.vanishingLine.finite && plane.signedDistanceToHorizon(x, y) < 2) continue;
     const uv = plane.canvasToUV(x, y);
     if (!uv.valid) continue;
-    // behind horizon singularity -> nope out
-    if (plane.H[6] * uv.u + plane.H[7] * uv.v + plane.H[8] <= 0.05) continue;
+    if (plane.H[6] * uv.u + plane.H[7] * (uv.vq ?? uv.v) + plane.H[8] <= 0.02) continue;
+
+    const hasWalkPoly = Array.isArray(plane.data.walkablePolygon) && plane.data.walkablePolygon.length >= 3;
+    const inPlayable = hasWalkPoly
+      ? isPointInPolygon(x, y, plane.data.walkablePolygon)
+      : (plane.unbounded ? true : uv.inside);
 
     const floorElev = plane.getFloorElevationAtUV(uv.u, uv.v);
     candidates.push({
       plane,
+      x,
+      y,
       u: uv.u,
       v: uv.v,
-      inside: uv.inside,
-      outDist: plane.distanceOutsideUV(uv.u, uv.v),
+      inside: inPlayable,
+      isSpecific: hasWalkPoly || !plane.unbounded,
+      outDist: hasWalkPoly ? (inPlayable ? 0 : 1) : (plane.unbounded ? 0 : plane.distanceOutsideUV(uv.u, uv.v)),
       floorElev,
       elevDiff: elev - floorElev,
       absElevDiff: Math.abs(elev - floorElev),
@@ -50,12 +97,12 @@ export function resolveTokenPlane(x, y, tokenElevation, compiledPlanes, preferre
 
   const inside = candidates.filter((c) => c.inside);
   if (inside.length > 0) {
-    // stay on preferred BEFORE linked or overlapping planes ping-pong at 60fps
     inside.sort((a, b) => {
       const aBelow = a.elevDiff >= -0.5 ? 0 : 1;
       const bBelow = b.elevDiff >= -0.5 ? 0 : 1;
       if (aBelow !== bBelow) return aBelow - bBelow;
       if (Math.abs(a.absElevDiff - b.absElevDiff) > 0.5) return a.absElevDiff - b.absElevDiff;
+      if (a.isSpecific !== b.isSpecific) return a.isSpecific ? -1 : 1;
       if (a.isPreferred !== b.isPreferred) return a.isPreferred ? -1 : 1;
       if (a.isLinked !== b.isLinked) return a.isLinked ? -1 : 1;
       return b.floorElev - a.floorElev;
@@ -70,8 +117,8 @@ export function resolveTokenPlane(x, y, tokenElevation, compiledPlanes, preferre
 }
 
 function finalizePlaneResult(match, tokenElevation) {
-  const { plane, u, v, inside, floorElev } = match;
-  const scale = plane.getScaleAtUV(u, v);
+  const { plane, x, y, u, v, inside, floorElev } = match;
+  const scale = plane.getScaleAtCanvas(x, y);
   const elevationAboveFloor = Math.max(0, tokenElevation - floorElev);
   return {
     plane,
@@ -80,7 +127,8 @@ function finalizePlaneResult(match, tokenElevation) {
     v,
     inside,
     scale,
-    depth: plane.getNormalizedDepth(u, v),
+    depth: plane.getNormalizedDepthAtCanvas(x, y),
+    sortDepth: plane.getProjectiveSortKey(x, y),
     floorElevation: floorElev,
     tokenElevation,
     elevationAboveFloor,

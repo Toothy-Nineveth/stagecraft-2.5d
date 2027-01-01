@@ -1,7 +1,16 @@
-// heckbert 1989 unit-square->quad homography math, do not touch unless you hate yourself
-// corners: [TL(0,0), TR(1,0), BR(1,1), BL(0,1)]
-
 const EPS = 1e-8;
+
+export function warpDepthV(v, depthCurve = 1.0) {
+  const g = Math.min(4.0, Math.max(0.2, Number(depthCurve) || 1.0));
+  if (Math.abs(g - 1.0) < 1e-4) return v;
+  return v / g;
+}
+
+export function unwarpDepthV(vq, depthCurve = 1.0) {
+  const g = Math.min(4.0, Math.max(0.2, Number(depthCurve) || 1.0));
+  if (Math.abs(g - 1.0) < 1e-4) return vq;
+  return vq * g;
+}
 
 export function isQuadConvex(corners) {
   if (!Array.isArray(corners) || corners.length !== 4) return false;
@@ -35,7 +44,6 @@ export function computeUnitSquareToQuad(corners) {
 
   const H = new Float64Array(9);
 
-  // parallelogram fast-path so we don't divide by zero lmao
   if (Math.abs(sx) < EPS && Math.abs(sy) < EPS) {
     H[0] = x1 - x0; H[1] = x3 - x0; H[2] = x0;
     H[3] = y1 - y0; H[4] = y3 - y0; H[5] = y0;
@@ -97,11 +105,68 @@ export function intersectLines2D(a1, a2, b1, b2) {
   };
 }
 
+export function clipPolygonByHalfPlane(poly, nx, ny, d0, minDist = 0) {
+  if (!poly?.length) return [];
+  const out = [];
+  const n = poly.length;
+  for (let i = 0; i < n; i++) {
+    const a = poly[i];
+    const b = poly[(i + 1) % n];
+    const da = nx * a.x + ny * a.y + d0 - minDist;
+    const db = nx * b.x + ny * b.y + d0 - minDist;
+    const aIn = da >= -1e-6;
+    const bIn = db >= -1e-6;
+    if (aIn) out.push(a);
+    if (aIn !== bIn) {
+      const t = da / (da - db);
+      out.push({ x: a.x + (b.x - a.x) * t, y: a.y + (b.y - a.y) * t });
+    }
+  }
+  return out;
+}
+
+export function clipInfiniteLineToConvexPolygon(p1, p2, poly) {
+  if (!poly || poly.length < 3) return null;
+  const dx = p2.x - p1.x;
+  const dy = p2.y - p1.y;
+  if (Math.hypot(dx, dy) < 1e-6) return null;
+
+  const hits = [];
+  const n = poly.length;
+  for (let i = 0; i < n; i++) {
+    const a = poly[i];
+    const b = poly[(i + 1) % n];
+    const ex = b.x - a.x;
+    const ey = b.y - a.y;
+    const denom = dx * ey - dy * ex;
+    if (Math.abs(denom) < 1e-8) continue;
+    const t = ((a.x - p1.x) * ey - (a.y - p1.y) * ex) / denom;
+    const s = ((a.x - p1.x) * dy - (a.y - p1.y) * dx) / denom;
+    if (s >= -1e-5 && s <= 1 + 1e-5) {
+      hits.push({ t, x: p1.x + dx * t, y: p1.y + dy * t });
+    }
+  }
+
+  if (hits.length < 2) return null;
+  hits.sort((a, b) => a.t - b.t);
+  const first = hits[0];
+  const last = hits[hits.length - 1];
+  if (Math.hypot(last.x - first.x, last.y - first.y) < 0.5) return null;
+  return [first, last];
+}
+
 export class ProjectivePlane {
   constructor(planeData, gridSize = 100) {
     this.data = planeData;
     this.id = planeData.id;
     this.gridSize = Math.max(10, Number(gridSize) || 100);
+    this.depthCurve = Math.min(4.0, Math.max(0.2, Number(planeData.depthCurve) || 1.0));
+    const rawDeform = planeData.perspectiveDeform;
+    this.perspectiveDeform = rawDeform === undefined || rawDeform === null
+      ? 1.0
+      : Math.min(2.5, Math.max(0.0, Number(rawDeform)));
+    this.horizonMarginPx = Math.min(240, Math.max(4, Number(planeData.horizonMarginPx) || 28));
+    this.unbounded = planeData.unbounded !== false;
     this.corners = planeData.corners.map((c) => ({ x: Number(c.x), y: Number(c.y) }));
     this.convex = isQuadConvex(this.corners);
 
@@ -113,65 +178,264 @@ export class ProjectivePlane {
     this.depthVanishingPoint = intersectLines2D(tl, bl, tr, br);
     this.lateralVanishingPoint = intersectLines2D(tl, tr, bl, br);
 
-    if (this.depthVanishingPoint.finite && this.lateralVanishingPoint.finite) {
-      this.horizonY = (this.depthVanishingPoint.y + this.lateralVanishingPoint.y) * 0.5;
+    this._centerCanvas = this.valid
+      ? applyHomography(this.H, 0.5, 0.5)
+      : { x: (tl.x + tr.x + br.x + bl.x) * 0.25, y: (tl.y + tr.y + br.y + bl.y) * 0.25, valid: true };
+
+    this.vanishingLine = this._computeVanishingLine();
+    this._centerHorizonDist = this.vanishingLine.finite
+      ? Math.max(1, this.signedDistanceToHorizon(this._centerCanvas.x, this._centerCanvas.y))
+      : 400;
+
+    if (this.vanishingLine.finite) {
+      const midX = this._centerCanvas.x;
+      this.horizonY = Math.abs(this.vanishingLine.ny) > 1e-4
+        ? -(this.vanishingLine.nx * midX + this.vanishingLine.d0) / this.vanishingLine.ny
+        : Math.min(tl.y, tr.y) - 120;
     } else if (this.depthVanishingPoint.finite) {
       this.horizonY = this.depthVanishingPoint.y;
     } else {
       this.horizonY = Math.min(tl.y, tr.y) - 120;
     }
+
+    this._midRawScale = this.valid
+      ? Math.max(0.05, this._rawPixelsPerSquareAtQuadUV(0.5, 0.5) / this.gridSize)
+      : 1.0;
+
+    const nearPt = this.valid ? applyHomography(this.H, 0.5, 1.0) : { x: (bl.x + br.x) * 0.5, y: (bl.y + br.y) * 0.5 };
+    this._nearHorizonDist = this.vanishingLine.finite
+      ? Math.max(this._centerHorizonDist * 1.15, this.signedDistanceToHorizon(nearPt.x, nearPt.y))
+      : 600;
+  }
+
+  _computeVanishingLine() {
+    const [tl, tr, br, bl] = this.corners;
+    const fallbackTx = tr.x - tl.x;
+    const fallbackTy = tr.y - tl.y;
+    const fallbackLen = Math.max(1e-6, Math.hypot(fallbackTx, fallbackTy));
+    const defTx = fallbackTx / fallbackLen;
+    const defTy = fallbackTy / fallbackLen;
+    let defNx = -defTy;
+    let defNy = defTx;
+    const farMidX = (tl.x + tr.x) * 0.5;
+    const farMidY = (tl.y + tr.y) * 0.5;
+    const nearMidX = (bl.x + br.x) * 0.5;
+    const nearMidY = (bl.y + br.y) * 0.5;
+    if ((nearMidX - farMidX) * defNx + (nearMidY - farMidY) * defNy < 0) {
+      defNx = -defNx;
+      defNy = -defNy;
+    }
+
+    if (!this.HInv) {
+      return {
+        finite: false,
+        nx: defNx,
+        ny: defNy,
+        d0: -(defNx * farMidX + defNy * farMidY) + 120,
+        tx: defTx,
+        ty: defTy,
+        rollRad: Math.atan2(defTy, defTx),
+        rollDeg: (Math.atan2(defTy, defTx) * 180) / Math.PI
+      };
+    }
+
+    const a = this.HInv[6];
+    const b = this.HInv[7];
+    const c = this.HInv[8];
+    const norm = Math.hypot(a, b);
+    if (norm < 1e-10) {
+      return {
+        finite: false,
+        nx: defNx,
+        ny: defNy,
+        d0: -(defNx * farMidX + defNy * farMidY) + 120,
+        tx: defTx,
+        ty: defTy,
+        rollRad: Math.atan2(defTy, defTx),
+        rollDeg: (Math.atan2(defTy, defTx) * 180) / Math.PI
+      };
+    }
+
+    const rawCenter = a * this._centerCanvas.x + b * this._centerCanvas.y + c;
+    const sign = rawCenter >= 0 ? 1 : -1;
+    const nx = (a * sign) / norm;
+    const ny = (b * sign) / norm;
+    const d0 = (c * sign) / norm;
+
+    let tx = ny;
+    let ty = -nx;
+    if (tx < 0) {
+      tx = -tx;
+      ty = -ty;
+    }
+    const rollRad = Math.atan2(ty, tx);
+    return {
+      finite: true,
+      nx,
+      ny,
+      d0,
+      tx,
+      ty,
+      rollRad,
+      rollDeg: (rollRad * 180) / Math.PI
+    };
+  }
+
+  signedDistanceToHorizon(x, y) {
+    const vl = this.vanishingLine;
+    return vl.nx * x + vl.ny * y + vl.d0;
+  }
+
+  isBelowHorizon(x, y, marginPx = this.horizonMarginPx) {
+    if (!this.vanishingLine.finite) return true;
+    return this.signedDistanceToHorizon(x, y) >= marginPx;
+  }
+
+  clampScreenPointToHorizon(x, y, marginPx = this.horizonMarginPx) {
+    if (!this.vanishingLine.finite) return { x, y, clamped: false };
+    const dist = this.signedDistanceToHorizon(x, y);
+    if (dist >= marginPx) return { x, y, clamped: false };
+    const push = marginPx - dist;
+    return {
+      x: x + this.vanishingLine.nx * push,
+      y: y + this.vanishingLine.ny * push,
+      clamped: true
+    };
+  }
+
+  getHorizonDirection() {
+    return { tx: this.vanishingLine.tx, ty: this.vanishingLine.ty };
+  }
+
+  getProjectiveSortKey(x, y) {
+    return this.signedDistanceToHorizon(x, y);
+  }
+
+  getHorizonLineSegment(rect, offsetBelowPx = 0) {
+    if (!this.vanishingLine.finite) return null;
+    const r = rect ?? { x: 0, y: 0, width: 1600, height: 900 };
+    const vl = this.vanishingLine;
+    const poly = [
+      { x: r.x, y: r.y },
+      { x: r.x + r.width, y: r.y },
+      { x: r.x + r.width, y: r.y + r.height },
+      { x: r.x, y: r.y + r.height }
+    ];
+    const targetD = vl.d0 - offsetBelowPx;
+    const px = -vl.nx * targetD;
+    const py = -vl.ny * targetD;
+    return clipInfiniteLineToConvexPolygon(
+      { x: px - vl.tx * 1000, y: py - vl.ty * 1000 },
+      { x: px + vl.tx * 1000, y: py + vl.ty * 1000 },
+      poly
+    );
+  }
+
+  getVisibleGroundPolygon(rect, marginPx = this.horizonMarginPx) {
+    const r = rect ?? { x: 0, y: 0, width: 1600, height: 900 };
+    const box = [
+      { x: r.x, y: r.y },
+      { x: r.x + r.width, y: r.y },
+      { x: r.x + r.width, y: r.y + r.height },
+      { x: r.x, y: r.y + r.height }
+    ];
+    if (!this.vanishingLine.finite) return box;
+    return clipPolygonByHalfPlane(box, this.vanishingLine.nx, this.vanishingLine.ny, this.vanishingLine.d0, marginPx);
   }
 
   uvToCanvas(u, v) {
     if (!this.H) return { x: 0, y: 0, w: 1, valid: false };
-    return applyHomography(this.H, u, v);
+    return applyHomography(this.H, u, warpDepthV(v, this.depthCurve));
   }
 
   canvasToUV(x, y) {
-    if (!this.HInv) return { u: 0.5, v: 0.5, w: 1, valid: false, inside: false };
+    if (!this.HInv) return { u: 0.5, v: 0.5, vq: 0.5, w: 1, valid: false, inside: false };
     const res = applyHomography(this.HInv, x, y);
-    if (!res.valid) return { u: 0.5, v: 0.5, w: 0, valid: false, inside: false };
-    const u = res.x, v = res.y;
+    if (!res.valid) return { u: 0.5, v: 0.5, vq: 0.5, w: 0, valid: false, inside: false };
+    const u = res.x;
+    const vq = res.y;
+    const v = unwarpDepthV(vq, this.depthCurve);
     return {
       u,
       v,
+      vq,
       w: res.w,
       valid: true,
       inside: u >= -1e-4 && u <= 1 + 1e-4 && v >= -1e-4 && v <= 1 + 1e-4
     };
   }
 
-  // analytical jacobian gives true perspective foreshortening anywhere on the quad
-  // slop slop slopidy slop slop
-  getLocalPixelsPerSquare(u, v) {
+  _rawPixelsPerSquareAtQuadUV(u, vq) {
     if (!this.H) return this.gridSize;
     const H = this.H;
-    const w = H[6] * u + H[7] * v + H[8];
-    // past the horizon -> clamp or sprites go nuclear
+    const w = H[6] * u + H[7] * vq + H[8];
     if (w <= 0.05) return this.gridSize * (this.data.minScale ?? 0.14);
 
-    const X = H[0] * u + H[1] * v + H[2];
-    const Y = H[3] * u + H[4] * v + H[5];
+    const X = H[0] * u + H[1] * vq + H[2];
+    const Y = H[3] * u + H[4] * vq + H[5];
     const invW2 = 1 / (w * w);
     const pxPerUnitU = Math.hypot((H[0] * w - H[6] * X) * invW2, (H[3] * w - H[6] * Y) * invW2);
     return pxPerUnitU / Math.max(0.5, Number(this.data.worldWidth) || 10);
   }
 
-  getScaleAtUV(u, v) {
-    const raw = (this.getLocalPixelsPerSquare(u, v) / this.gridSize) * (Number(this.data.referenceScale) || 1.0);
-    return Math.min(Number(this.data.maxScale) || 3.5, Math.max(Number(this.data.minScale) || 0.14, raw));
+  getLocalPixelsPerSquare(u, v) {
+    if (this.vanishingLine.finite) {
+      const pt = this.uvToCanvas(u, v);
+      if (pt.valid) {
+        const s = Math.max(this.horizonMarginPx * 0.25, this.signedDistanceToHorizon(pt.x, pt.y));
+        return this._midRawScale * this.gridSize * (s / this._centerHorizonDist);
+      }
+    }
+    return this._rawPixelsPerSquareAtQuadUV(u, warpDepthV(v, this.depthCurve));
   }
 
-  // shortened ts
-getFloorElevationAtUV(u, v) {
-  const { baseElevation, slopeEndElevation, slopeAxis } = this.data;
-  const base = +baseElevation || 0;
-  const t = Math.min(1, Math.max(0, slopeAxis === "u" ? u : 1 - v));
-  return base + ((slopeEndElevation ?? base) - base) * t;
-}
+  getScaleAtCanvas(x, y) {
+    const mid = this._midRawScale || 1.0;
+    let ratio = 1.0;
+    if (this.vanishingLine.finite) {
+      const s = Math.max(this.horizonMarginPx * 0.25, this.signedDistanceToHorizon(x, y));
+      ratio = Math.max(0.04, s / this._centerHorizonDist);
+    } else {
+      const uv = this.canvasToUV(x, y);
+      if (uv.valid) {
+        const baseRaw = this._rawPixelsPerSquareAtQuadUV(uv.u, uv.vq) / this.gridSize;
+        ratio = Math.max(0.04, baseRaw / mid);
+      }
+    }
+    const deformed = mid * Math.pow(ratio, this.perspectiveDeform);
+    const scaled = deformed * (Number(this.data.referenceScale) || 1.0);
+    return Math.min(Number(this.data.maxScale) || 3.5, Math.max(Number(this.data.minScale) || 0.14, scaled));
+  }
 
-  // 0 = right in camera's face, 1 = vanishing point
-  getNormalizedDepth(_u, v) {
+  getScaleAtUV(u, v) {
+    const pt = this.uvToCanvas(u, v);
+    if (pt.valid) return this.getScaleAtCanvas(pt.x, pt.y);
+    return Math.max(Number(this.data.minScale) || 0.14, this._midRawScale * (Number(this.data.referenceScale) || 1.0));
+  }
+
+  getFloorElevationAtUV(u, v) {
+    const { baseElevation, slopeEndElevation, slopeAxis } = this.data;
+    const base = +baseElevation || 0;
+    const t = Math.min(1, Math.max(0, slopeAxis === "u" ? u : 1 - v));
+    return base + ((slopeEndElevation ?? base) - base) * t;
+  }
+
+  getNormalizedDepthAtCanvas(x, y) {
+    if (this.vanishingLine.finite) {
+      const s = this.signedDistanceToHorizon(x, y);
+      const span = Math.max(20, this._nearHorizonDist - this.horizonMarginPx);
+      const normNear = (s - this.horizonMarginPx) / span;
+      return Math.min(1, Math.max(0, 1 - normNear));
+    }
+    const uv = this.canvasToUV(x, y);
+    return this.getNormalizedDepth(uv.u, uv.v);
+  }
+
+  getNormalizedDepth(u, v) {
+    if (this.vanishingLine.finite) {
+      const pt = this.uvToCanvas(u, v);
+      if (pt.valid) return this.getNormalizedDepthAtCanvas(pt.x, pt.y);
+    }
     return Math.min(1, Math.max(0, 1 - Math.min(1.35, Math.max(-0.35, v))));
   }
 

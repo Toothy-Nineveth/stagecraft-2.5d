@@ -5,31 +5,38 @@
         <option value="{{id}}" {{#if selected}}selected{{/if}}>{{name}}</option>
       {{/each}}
     </select>
+    <button type="button" class="stagecraft-chip" data-action="syncPlaneRatio" title="Sync plane grid W×D to map aspect ratio ({{aspectBadge}})">
+      <span>{{aspectBadge}}</span>
+    </button>
     <label class="stagecraft-check-pill">
       <input type="checkbox" name="snapToGrid" {{#if snapToGrid}}checked{{/if}}>
       <span>Snap</span>
     </label>
   </header>
 
-  <div class="stagecraft-tool-strip" role="toolbar" aria-label="Minimap tools">
-    <button type="button" class="stagecraft-tool-btn" data-action="setTool" data-tool="move" aria-pressed="{{isMoveTool}}" title="Drag tokens">
-      <i class="fa-solid fa-arrows-up-down-left-right" aria-hidden="true"></i><span>Move</span>
-    </button>
-    <button type="button" class="stagecraft-tool-btn" data-action="setTool" data-tool="ruler" aria-pressed="{{isRulerTool}}" title="Drag ruler · right-click for waypoints">
-      <i class="fa-solid fa-ruler" aria-hidden="true"></i><span>Ruler</span>
-    </button>
-    <button type="button" class="stagecraft-tool-btn" data-action="setTool" data-tool="marker" aria-pressed="{{isMarkerTool}}" title="Drag area marker · right-click to delete">
-      <i class="fa-solid fa-draw-polygon" aria-hidden="true"></i><span>Area</span>
-    </button>
+  <div class="stagecraft-tool-strip" role="toolbar" focusgroup="toolbar wrap" aria-label="Minimap tools">
+    <div class="stagecraft-tool-group" role="group" aria-label="Mode">
+      <button type="button" class="stagecraft-tool-btn" data-action="setTool" data-tool="move" aria-pressed="{{isMoveTool}}" title="Drag tokens & area marker handles">
+        <i class="fa-solid fa-arrows-up-down-left-right" aria-hidden="true"></i><span>Move</span>
+      </button>
+      <button type="button" class="stagecraft-tool-btn" data-action="setTool" data-tool="ruler" aria-pressed="{{isRulerTool}}" title="Drag ruler · right-click for waypoints">
+        <i class="fa-solid fa-ruler" aria-hidden="true"></i><span>Ruler</span>
+      </button>
+      <button type="button" class="stagecraft-tool-btn" data-action="setTool" data-tool="marker" aria-pressed="{{isMarkerTool}}" title="Drag to create · drag handles to move/resize · wheel to rotate · double-click to edit">
+        <i class="fa-solid fa-draw-polygon" aria-hidden="true"></i><span>Area</span>
+      </button>
+    </div>
 
-    <div class="stagecraft-tool-divider" aria-hidden="true"></div>
+    <span class="stagecraft-tool-divider" role="separator" aria-orientation="vertical"></span>
 
-    <button type="button" class="stagecraft-icon-btn" data-action="clearRuler" title="Clear ruler"><i class="fa-solid fa-eraser" aria-hidden="true"></i></button>
-    <button type="button" class="stagecraft-icon-btn stagecraft-danger-btn" data-action="clearMarkers" title="Clear markers ({{markerCount}})"><i class="fa-solid fa-trash-can" aria-hidden="true"></i></button>
+    <div class="stagecraft-tool-group" role="group" aria-label="Clear">
+      <button type="button" class="stagecraft-icon-btn" data-action="clearRuler" aria-label="Clear ruler" title="Clear ruler"><i class="fa-solid fa-eraser" aria-hidden="true"></i></button>
+      <button type="button" class="stagecraft-icon-btn stagecraft-danger-btn" data-action="clearMarkers" aria-label="Clear all markers" title="Clear markers ({{markerCount}})"><i class="fa-solid fa-trash-can" aria-hidden="true"></i></button>
+    </div>
   </div>
 
   {{#if isMarkerTool}}
-    <div class="stagecraft-subbar">
+    <div class="stagecraft-subbar" role="group" aria-label="Area shape">
       <button type="button" class="stagecraft-chip" data-action="setShape" data-shape="circle" aria-pressed="{{isCircle}}">Circle</button>
       <button type="button" class="stagecraft-chip" data-action="setShape" data-shape="cone" aria-pressed="{{isCone}}">Cone</button>
       <button type="button" class="stagecraft-chip" data-action="setShape" data-shape="rect" aria-pressed="{{isRect}}">Square</button>

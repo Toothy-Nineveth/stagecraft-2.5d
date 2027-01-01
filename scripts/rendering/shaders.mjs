@@ -1,5 +1,5 @@
 // pixi v7 webgl shaders — DO NOT share uniforms w/ vertex shader or ANGLE fails link on precision mismatch!!
-// pass vPixelSize as varying + validate link against live gl so tokens can NEVER silently vanish again rahhhh
+// pass vPixelSize as varying + validate link against live gl so tokens can NEVER silently vanish again
 
 import { REFLECTION_TYPES } from "../core/constants.mjs";
 

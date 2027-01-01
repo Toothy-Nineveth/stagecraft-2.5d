@@ -127,14 +127,26 @@ export class AmbientColorSampler {
   sampleHorizonColor(plane) {
     if (!this._imageData || !plane) return null;
     const rect = this._sceneRect;
-    const [tl, tr] = plane.corners;
-    const horizonY = Math.min(rect.y + rect.height - 8, Math.max(rect.y + 8, Math.min(tl.y, tr.y) - 16));
-
+    const seg = plane.getHorizonLineSegment?.(rect, -14);
     const samples = [];
-    for (let i = 0; i < 12; i++) {
-      const sx = rect.x + rect.width * (0.12 + 0.76 * ((i + 0.5) / 12));
-      const s = this.samplePhotoAt(sx, horizonY, 24);
-      if (s.valid) samples.push(s);
+
+    if (seg) {
+      const [p0, p1] = seg;
+      for (let i = 0; i < 12; i++) {
+        const t = 0.1 + 0.8 * ((i + 0.5) / 12);
+        const sx = p0.x + (p1.x - p0.x) * t;
+        const sy = p0.y + (p1.y - p0.y) * t;
+        const s = this.samplePhotoAt(sx, sy, 24);
+        if (s.valid) samples.push(s);
+      }
+    } else {
+      const [tl, tr] = plane.corners;
+      const horizonY = Math.min(rect.y + rect.height - 8, Math.max(rect.y + 8, Math.min(tl.y, tr.y) - 16));
+      for (let i = 0; i < 12; i++) {
+        const sx = rect.x + rect.width * (0.12 + 0.76 * ((i + 0.5) / 12));
+        const s = this.samplePhotoAt(sx, horizonY, 24);
+        if (s.valid) samples.push(s);
+      }
     }
     if (!samples.length) return null;
 

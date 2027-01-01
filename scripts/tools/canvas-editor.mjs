@@ -7,10 +7,12 @@ import {
   getSceneConfig,
   saveSceneConfig
 } from "../core/scene-data.mjs";
-import { deepCloneSafe } from "../core/foundry-compat.mjs";
+import { deepCloneSafe, getSceneRect } from "../core/foundry-compat.mjs";
 import { isQuadConvex } from "../math/homography.mjs";
 import { resolveTokenPlane } from "../math/plane-solver.mjs";
 import { hexToRgbArray, rgbArrayToInt } from "../rendering/shaders.mjs";
+import { buildInfiniteGridSegments } from "../rendering/tactical-projector.mjs";
+import { computeCalibratedGridFromSpan, formatDistanceSpan } from "../ui/studio-app.mjs";
 
 const HIT_RADIUS_SCREEN_PX = 22;
 
@@ -47,6 +49,7 @@ export class StageCanvasEditor {
     this._hoveredHandleId = null;
     this._handles = [];
     this._polygonDraft = [];
+    this._pickCorners = [];
     this._cursorCanvas = null;
 
     this._gfx = null;
@@ -109,6 +112,7 @@ export class StageCanvasEditor {
     this._draftConfig = null;
     this._hoveredHandleId = null;
     this._polygonDraft = [];
+    this._pickCorners = [];
   }
 
   _onCanvasPan() {
@@ -122,9 +126,12 @@ export class StageCanvasEditor {
     this._draftConfig = null;
     this._hoveredHandleId = null;
     this._polygonDraft = [];
+    this._pickCorners = [];
     if (this._boardEl) this._boardEl.style.cursor = "";
 
-    if (mode === EDITOR_MODES.PLANE && targetId) this.selectedPlaneId = targetId;
+    if ((mode === EDITOR_MODES.PLANE || mode === EDITOR_MODES.PLANE_PICK || mode === EDITOR_MODES.WALKABLE_TRACE) && targetId) {
+      this.selectedPlaneId = targetId;
+    }
     if ((mode === EDITOR_MODES.MASK_EDIT || mode === EDITOR_MODES.MASK_POLYGON) && targetId) {
       this.selectedMaskId = targetId;
     }
@@ -140,7 +147,9 @@ export class StageCanvasEditor {
     if (this.mode === EDITOR_MODES.NONE || typeof document === "undefined" || !game?.user?.isGM) return;
 
     const labels = {
-      [EDITOR_MODES.PLANE]: "Drag corners or edges to fit floor",
+      [EDITOR_MODES.PLANE]: "Calibrate quad · Drag VP or Roll · Shift = symmetric",
+      [EDITOR_MODES.PLANE_PICK]: "Click 4 calibration corners: Far-Left → Far-Right → Near-Right → Near-Left",
+      [EDITOR_MODES.WALKABLE_TRACE]: "Click playable boundary · Double-click or Enter to close",
       [EDITOR_MODES.MASK_POLYGON]: "Click outline · Double-click or Enter to finish",
       [EDITOR_MODES.MASK_EDIT]: "Drag vertices & red depth line",
       [EDITOR_MODES.LIGHT]: "Click floor to add light · Drag handles"
@@ -148,14 +157,94 @@ export class StageCanvasEditor {
 
     const pill = document.createElement("div");
     pill.className = "stagecraft-edit-hud";
+
+    let spanHtml = "";
+    if (this.mode === EDITOR_MODES.PLANE) {
+      const cfg = this._getWorkingConfig();
+      const activeId = this.selectedPlaneId || cfg?.planes?.[0]?.id;
+      const planeData = cfg?.planes?.find((p) => p.id === activeId) ?? cfg?.planes?.[0];
+      const gridDist = Math.max(0.5, Number(canvas?.scene?.grid?.distance) || 5);
+      const units = canvas?.scene?.grid?.units || "ft";
+      const curSpan = Math.round((Number(planeData?.worldWidth) || 8) * gridDist * 10) / 10;
+      const maxSpan = Math.max(gridDist * 40, Math.ceil(curSpan * 1.5));
+      const stepSpan = Math.max(1, Number((gridDist * 0.5).toFixed(1)));
+      const formatted = formatDistanceSpan(planeData?.worldWidth || 8, gridDist, units);
+      spanHtml = `
+        <span class="stagecraft-hud-sep" aria-hidden="true"></span>
+        <label class="stagecraft-hud-scale" title="Slide to set how many ${units} the floor calibration bar spans">
+          <span>Scale</span>
+          <input type="range" class="stagecraft-hud-range" min="${gridDist}" max="${maxSpan}" step="${stepSpan}" value="${curSpan}" aria-label="Calibration width in ${units}" aria-valuetext="${formatted}">
+          <output class="stagecraft-hud-val">${formatted}</output>
+        </label>
+      `;
+    }
+
     pill.innerHTML = `
       <i class="fa-solid fa-vector-square" aria-hidden="true"></i>
       <span>${labels[this.mode] || "Editing 2.5D"}</span>
+      ${spanHtml}
       <button type="button" class="stagecraft-hud-done">Done (Esc)</button>
     `;
     pill.querySelector(".stagecraft-hud-done")?.addEventListener("click", () => this.setMode(EDITOR_MODES.NONE));
+
+    const rangeEl = pill.querySelector(".stagecraft-hud-range");
+    const outEl = pill.querySelector(".stagecraft-hud-val");
+    if (rangeEl) {
+      const syncVisual = () => {
+        rangeEl.style.setProperty("--attr-min", rangeEl.min || "5");
+        rangeEl.style.setProperty("--attr-max", rangeEl.max || "200");
+        rangeEl.style.setProperty("--control-value", rangeEl.value);
+        const units = canvas?.scene?.grid?.units || "ft";
+        const n = Math.round(Number(rangeEl.value) * 10) / 10;
+        const txt = `${Number.isInteger(n) ? n : n.toFixed(1)} ${units}`;
+        rangeEl.setAttribute("aria-valuetext", txt);
+        if (outEl) outEl.textContent = txt;
+      };
+      syncVisual();
+
+      rangeEl.addEventListener("input", () => {
+        syncVisual();
+        const draft = this._beginDraft();
+        const activeId = this.selectedPlaneId || draft.planes?.[0]?.id;
+        const target = draft.planes.find((p) => p.id === activeId) ?? draft.planes[0];
+        if (!target) return;
+        const gridDist = Math.max(0.5, Number(canvas?.scene?.grid?.distance) || 5);
+        const sized = computeCalibratedGridFromSpan(Number(rangeEl.value), gridDist, target.worldWidth, target.worldHeight);
+        target.worldWidth = sized.worldWidth;
+        target.worldHeight = sized.worldHeight;
+        this.stage?.applyTransientConfig(draft);
+        this.redraw();
+      });
+
+      rangeEl.addEventListener("change", async () => {
+        await this._commitDraft();
+        if (this.controller.studioApp?.rendered) this.controller.studioApp.render();
+      });
+    }
+
     document.body.appendChild(pill);
     this._hudPillEl = pill;
+  }
+
+  syncHudSpanSlider() {
+    if (!this._hudPillEl || this.mode !== EDITOR_MODES.PLANE) return;
+    const rangeEl = this._hudPillEl.querySelector(".stagecraft-hud-range");
+    const outEl = this._hudPillEl.querySelector(".stagecraft-hud-val");
+    if (!rangeEl || document.activeElement === rangeEl) return;
+    const cfg = this._getWorkingConfig();
+    const activeId = this.selectedPlaneId || cfg?.planes?.[0]?.id;
+    const planeData = cfg?.planes?.find((p) => p.id === activeId) ?? cfg?.planes?.[0];
+    if (!planeData) return;
+    const gridDist = Math.max(0.5, Number(canvas?.scene?.grid?.distance) || 5);
+    const units = canvas?.scene?.grid?.units || "ft";
+    const curSpan = Math.round((Number(planeData.worldWidth) || 8) * gridDist * 10) / 10;
+    if (curSpan > Number(rangeEl.max)) rangeEl.max = String(Math.ceil(curSpan * 1.5));
+    rangeEl.value = String(curSpan);
+    rangeEl.style.setProperty("--attr-max", rangeEl.max);
+    rangeEl.style.setProperty("--control-value", rangeEl.value);
+    const txt = formatDistanceSpan(planeData.worldWidth, gridDist, units);
+    rangeEl.setAttribute("aria-valuetext", txt);
+    if (outEl) outEl.textContent = txt;
   }
 
   _removeHudPill() {
@@ -201,6 +290,12 @@ export class StageCanvasEditor {
 
     if (this.mode === EDITOR_MODES.PLANE) {
       this._drawPlaneEditor(config, invZ);
+    } else if (this.mode === EDITOR_MODES.PLANE_PICK) {
+      this._drawPlaneOutlinesSubtle(config, invZ);
+      this._drawPlanePickDraft(invZ);
+    } else if (this.mode === EDITOR_MODES.WALKABLE_TRACE) {
+      this._drawPlaneOutlinesSubtle(config, invZ);
+      this._drawWalkableTraceDraft(config, invZ);
     } else if (this.mode === EDITOR_MODES.MASK_POLYGON) {
       this._drawPlaneOutlinesSubtle(config, invZ);
       this._drawPolygonTraceDraft(invZ);
@@ -231,6 +326,7 @@ export class StageCanvasEditor {
     const g = this._gfx;
     const activeId = this.selectedPlaneId || config.planes?.[0]?.id;
     const shortNames = ["TL", "TR", "BR", "BL"];
+    const sceneRect = getSceneRect();
 
     for (const planeData of config.planes ?? []) {
       const isSelected = planeData.id === activeId;
@@ -239,6 +335,25 @@ export class StageCanvasEditor {
         ? rgbArrayToInt(hexToRgbArray(planeData.color || "#38bdf8", [0.22, 0.74, 0.97]))
         : 0xef4444;
       const compiled = this.stage?.planesById?.get(planeData.id);
+
+      if (compiled?.valid) {
+        const segs = buildInfiniteGridSegments(compiled, sceneRect, isSelected ? 52 : 24);
+        g.lineStyle(1 * invZ, baseColor, isSelected ? 0.34 : 0.14);
+        for (const [a, b] of segs) {
+          g.moveTo(a.x, a.y);
+          g.lineTo(b.x, b.y);
+        }
+      }
+
+      if (Array.isArray(planeData.walkablePolygon) && planeData.walkablePolygon.length >= 3) {
+        const wp = planeData.walkablePolygon;
+        g.lineStyle(2.2 * invZ, 0x4ade80, isSelected ? 0.9 : 0.4);
+        g.beginFill(0x4ade80, isSelected ? 0.07 : 0.02);
+        g.moveTo(wp[0].x, wp[0].y);
+        for (let i = 1; i < wp.length; i++) g.lineTo(wp[i].x, wp[i].y);
+        g.closePath();
+        g.endFill();
+      }
 
       g.beginFill(baseColor, isSelected ? 0.14 : 0.05);
       g.lineStyle((isSelected ? 3 : 1.5) * invZ, baseColor, isSelected ? 0.95 : 0.45);
@@ -249,29 +364,107 @@ export class StageCanvasEditor {
       g.closePath();
       g.endFill();
 
-      if (compiled?.valid) {
-        const cols = Math.min(20, Math.max(2, Math.round(Number(planeData.worldWidth) || 10)));
-        const rows = Math.min(20, Math.max(2, Math.round(Number(planeData.worldHeight) || 12)));
-        g.lineStyle(1 * invZ, baseColor, isSelected ? 0.45 : 0.16);
+      const cx = (corners[0].x + corners[1].x + corners[2].x + corners[3].x) * 0.25;
+      const cy = (corners[0].y + corners[1].y + corners[2].y + corners[3].y) * 0.25;
 
-        for (let i = 1; i < cols; i++) {
-          const a = compiled.uvToCanvas(i / cols, 0), b = compiled.uvToCanvas(i / cols, 1);
-          if (a.valid && b.valid) { g.moveTo(a.x, a.y); g.lineTo(b.x, b.y); }
-        }
-        for (let j = 1; j < rows; j++) {
-          const a = compiled.uvToCanvas(0, j / rows), b = compiled.uvToCanvas(1, j / rows);
-          if (a.valid && b.valid) { g.moveTo(a.x, a.y); g.lineTo(b.x, b.y); }
+      if (isSelected && compiled?.valid) {
+        const vl = compiled.vanishingLine;
+        if (vl.finite) {
+          const hSeg = compiled.getHorizonLineSegment(sceneRect, 0);
+          if (hSeg) {
+            g.lineStyle(2.4 * invZ, 0xf59e0b, 0.85);
+            g.moveTo(hSeg[0].x, hSeg[0].y);
+            g.lineTo(hSeg[1].x, hSeg[1].y);
+
+            const hMidX = (hSeg[0].x + hSeg[1].x) * 0.5;
+            const hMidY = (hSeg[0].y + hSeg[1].y) * 0.5;
+            const rollSign = vl.rollDeg >= 0 ? "+" : "";
+            this._addLabel(`HORIZON (${rollSign}${vl.rollDeg.toFixed(1)}°)`, hMidX, hMidY - 18 * invZ, 0xfbbf24, invZ);
+
+            const rollHandleX = hMidX + vl.tx * Math.min(220 * invZ, sceneRect.width * 0.18);
+            const rollHandleY = hMidY + vl.ty * Math.min(220 * invZ, sceneRect.width * 0.18);
+            this._registerHandle({
+              id: `roll:${planeData.id}`,
+              x: rollHandleX,
+              y: rollHandleY,
+              radius: 8 * invZ,
+              shape: "circle",
+              color: 0xf59e0b,
+              cursor: "grab",
+              invZ,
+              onDragStart: (startPos) => {
+                this.selectedPlaneId = planeData.id;
+                const target = this._beginDraft().planes.find((p) => p.id === planeData.id);
+                const oc = target.corners.map((pt) => ({ x: pt.x, y: pt.y }));
+                const pivotX = (oc[0].x + oc[1].x + oc[2].x + oc[3].x) * 0.25;
+                const pivotY = (oc[0].y + oc[1].y + oc[2].y + oc[3].y) * 0.25;
+                this._dragState = {
+                  type: "plane-roll",
+                  plane: target,
+                  pivot: { x: pivotX, y: pivotY },
+                  startAngle: Math.atan2(startPos.y - pivotY, startPos.x - pivotX),
+                  origCorners: oc
+                };
+              }
+            });
+            this._addLabel("ROLL", rollHandleX, rollHandleY - 16 * invZ, 0xf59e0b, invZ);
+          }
+
+          const clipSeg = compiled.getHorizonLineSegment(sceneRect, compiled.horizonMarginPx);
+          if (clipSeg) {
+            g.lineStyle(1.4 * invZ, 0x38bdf8, 0.55);
+            const dx = clipSeg[1].x - clipSeg[0].x;
+            const dy = clipSeg[1].y - clipSeg[0].y;
+            const len = Math.max(1, Math.hypot(dx, dy));
+            const dash = 14 * invZ;
+            for (let d = 0; d < len; d += dash * 2) {
+              const t0 = d / len;
+              const t1 = Math.min(1, (d + dash) / len);
+              g.moveTo(clipSeg[0].x + dx * t0, clipSeg[0].y + dy * t0);
+              g.lineTo(clipSeg[0].x + dx * t1, clipSeg[0].y + dy * t1);
+            }
+          }
         }
 
-        if (isSelected && compiled.depthVanishingPoint?.finite) {
+        if (compiled.depthVanishingPoint?.finite) {
           const vp = compiled.depthVanishingPoint;
           g.lineStyle(1.5 * invZ, 0xfbbf24, 0.55);
           g.moveTo(corners[0].x, corners[0].y); g.lineTo(vp.x, vp.y);
           g.moveTo(corners[1].x, corners[1].y); g.lineTo(vp.x, vp.y);
-          g.lineStyle(1.8 * invZ, 0xf59e0b, 0.5);
-          g.moveTo(vp.x - 280 * invZ, vp.y); g.lineTo(vp.x + 280 * invZ, vp.y);
-          g.lineStyle(2 * invZ, 0xfef08a, 0.9);
-          g.drawCircle(vp.x, vp.y, 7 * invZ);
+
+          if (Math.hypot(vp.x - cx, vp.y - cy) < 2800) {
+            this._registerHandle({
+              id: `vp:${planeData.id}`,
+              x: vp.x,
+              y: vp.y,
+              radius: 9 * invZ,
+              shape: "diamond",
+              color: 0xfef08a,
+              cursor: "crosshair",
+              invZ,
+              onDragStart: () => {
+                this.selectedPlaneId = planeData.id;
+                const target = this._beginDraft().planes.find((p) => p.id === planeData.id);
+                const c = target.corners;
+                const blToVp = Math.max(10, Math.hypot(vp.x - c[3].x, vp.y - c[3].y));
+                const brToVp = Math.max(10, Math.hypot(vp.x - c[2].x, vp.y - c[2].y));
+                const tL = Math.min(0.92, Math.max(0.12, Math.hypot(c[0].x - c[3].x, c[0].y - c[3].y) / blToVp));
+                const tR = Math.min(0.92, Math.max(0.12, Math.hypot(c[1].x - c[2].x, c[1].y - c[2].y) / brToVp));
+                this._dragState = {
+                  type: "plane-vp",
+                  plane: target,
+                  bl: { ...c[3] },
+                  br: { ...c[2] },
+                  tL,
+                  tR
+                };
+              }
+            });
+            this._addLabel("VP", vp.x, vp.y - 18 * invZ, 0xfef08a, invZ);
+          } else {
+            g.lineStyle(2 * invZ, 0xfef08a, 0.9);
+            g.drawCircle(vp.x, vp.y, 7 * invZ);
+          }
         }
       }
 
@@ -305,6 +498,7 @@ export class StageCanvasEditor {
         }
       }
 
+      const rollAxis = compiled?.getHorizonDirection?.() ?? { tx: 1, ty: 0 };
       for (let i = 0; i < 4; i++) {
         const c = corners[i];
         const color = i < 2 ? 0xfbbf24 : baseColor;
@@ -319,14 +513,22 @@ export class StageCanvasEditor {
           onDragStart: () => {
             this.selectedPlaneId = planeData.id;
             const target = this._beginDraft().planes.find((p) => p.id === planeData.id);
-            this._dragState = { type: "plane-corner", plane: target, cornerIdx: i };
+            const pairIdx = i === 0 ? 1 : (i === 1 ? 0 : (i === 2 ? 3 : 2));
+            const midX = (target.corners[i].x + target.corners[pairIdx].x) * 0.5;
+            const midY = (target.corners[i].y + target.corners[pairIdx].y) * 0.5;
+            this._dragState = {
+              type: "plane-corner",
+              plane: target,
+              cornerIdx: i,
+              pairIdx,
+              mirrorMid: { x: midX, y: midY },
+              rollAxis
+            };
           }
         });
         if (isSelected) this._addLabel(shortNames[i], c.x, c.y + (i < 2 ? -20 : 20) * invZ, color, invZ);
       }
 
-      const cx = (corners[0].x + corners[1].x + corners[2].x + corners[3].x) * 0.25;
-      const cy = (corners[0].y + corners[1].y + corners[2].y + corners[3].y) * 0.25;
       this._registerHandle({
         id: `center:${planeData.id}`,
         x: cx,
@@ -347,15 +549,141 @@ export class StageCanvasEditor {
           };
         }
       });
-      this._addLabel(planeData.name, cx, cy - 18 * invZ, 0xffffff, invZ);
+      this._addLabel(`${planeData.name} (CAL)`, cx, cy - 18 * invZ, 0xffffff, invZ);
+
       if (isSelected) {
-        const farMidX = (corners[0].x + corners[1].x) * 0.5;
-        const farMidY = (corners[0].y + corners[1].y) * 0.5;
-        const nearMidX = (corners[2].x + corners[3].x) * 0.5;
-        const nearMidY = (corners[2].y + corners[3].y) * 0.5;
-        this._addLabel("▲ HORIZON (FAR)", farMidX, farMidY - 22 * invZ, 0xfbbf24, invZ);
-        this._addLabel("▼ CAMERA (NEAR)", nearMidX, nearMidY + 22 * invZ, 0x38bdf8, invZ);
+        const gridDist = Math.max(0.5, Number(canvas?.scene?.grid?.distance) || 5);
+        const gridUnits = canvas?.scene?.grid?.units || "ft";
+        const widthLabel = formatDistanceSpan(planeData.worldWidth || 8, gridDist, gridUnits);
+        const depthLabel = formatDistanceSpan(planeData.worldHeight || 6, gridDist, gridUnits);
+        this._drawDimensionBar(corners[3], corners[2], widthLabel, 34 * invZ, 0x38bdf8, invZ, { x: cx, y: cy });
+        this._drawDimensionBar(corners[3], corners[0], depthLabel, 34 * invZ, 0xfbbf24, invZ, { x: cx, y: cy });
       }
+    }
+  }
+
+  _drawDimensionBar(pA, pB, labelText, offsetPx, colorInt, invZ, inwardRef) {
+    const g = this._gfx;
+    const dx = pB.x - pA.x;
+    const dy = pB.y - pA.y;
+    const len = Math.hypot(dx, dy);
+    if (len < 12) return;
+
+    const ux = dx / len;
+    const uy = dy / len;
+    let nx = -uy;
+    let ny = ux;
+    const midX = (pA.x + pB.x) * 0.5;
+    const midY = (pA.y + pB.y) * 0.5;
+    if (inwardRef && (inwardRef.x - midX) * nx + (inwardRef.y - midY) * ny > 0) {
+      nx = -nx;
+      ny = -ny;
+    }
+
+    const a2x = pA.x + nx * offsetPx;
+    const a2y = pA.y + ny * offsetPx;
+    const b2x = pB.x + nx * offsetPx;
+    const b2y = pB.y + ny * offsetPx;
+    const tick = 7 * invZ;
+    const arrow = Math.min(10 * invZ, len * 0.18);
+
+    g.lineStyle(1.4 * invZ, colorInt, 0.45);
+    g.moveTo(pA.x + nx * 6 * invZ, pA.y + ny * 6 * invZ);
+    g.lineTo(a2x + nx * tick, a2y + ny * tick);
+    g.moveTo(pB.x + nx * 6 * invZ, pB.y + ny * 6 * invZ);
+    g.lineTo(b2x + nx * tick, b2y + ny * tick);
+
+    g.lineStyle(4 * invZ, 0x090d16, 0.78);
+    g.moveTo(a2x, a2y);
+    g.lineTo(b2x, b2y);
+
+    g.lineStyle(2.4 * invZ, colorInt, 0.98);
+    g.moveTo(a2x, a2y);
+    g.lineTo(b2x, b2y);
+
+    g.moveTo(a2x + ux * arrow + nx * tick * 0.7, a2y + uy * arrow + ny * tick * 0.7);
+    g.lineTo(a2x, a2y);
+    g.lineTo(a2x + ux * arrow - nx * tick * 0.7, a2y + uy * arrow - ny * tick * 0.7);
+
+    g.moveTo(b2x - ux * arrow + nx * tick * 0.7, b2y - uy * arrow + ny * tick * 0.7);
+    g.lineTo(b2x, b2y);
+    g.lineTo(b2x - ux * arrow - nx * tick * 0.7, b2y - uy * arrow - ny * tick * 0.7);
+
+    const lblX = (a2x + b2x) * 0.5 + nx * 16 * invZ;
+    const lblY = (a2y + b2y) * 0.5 + ny * 16 * invZ;
+    this._addLabel(labelText, lblX, lblY, colorInt, invZ);
+  }
+
+  _drawWalkableTraceDraft(config, invZ) {
+    const g = this._gfx;
+    const activeId = this.selectedPlaneId || config.planes?.[0]?.id;
+    const planeData = config.planes?.find((p) => p.id === activeId);
+    const compiled = this.stage?.planesById?.get(activeId);
+    if (compiled?.valid) {
+      const hSeg = compiled.getHorizonLineSegment(getSceneRect(), compiled.horizonMarginPx);
+      if (hSeg) {
+        g.lineStyle(2 * invZ, 0xfbbf24, 0.7);
+        g.moveTo(hSeg[0].x, hSeg[0].y);
+        g.lineTo(hSeg[1].x, hSeg[1].y);
+      }
+    }
+
+    if (planeData?.walkablePolygon?.length >= 3 && !this._polygonDraft.length) {
+      const wp = planeData.walkablePolygon;
+      g.lineStyle(2.5 * invZ, 0x4ade80, 0.85);
+      g.beginFill(0x4ade80, 0.12);
+      g.moveTo(wp[0].x, wp[0].y);
+      for (let i = 1; i < wp.length; i++) g.lineTo(wp[i].x, wp[i].y);
+      g.closePath();
+      g.endFill();
+    }
+
+    const pts = this._polygonDraft;
+    if (!pts.length) return;
+    g.lineStyle(2.5 * invZ, 0x4ade80, 0.95);
+    g.beginFill(0x4ade80, 0.16);
+    g.moveTo(pts[0].x, pts[0].y);
+    for (let i = 1; i < pts.length; i++) g.lineTo(pts[i].x, pts[i].y);
+    if (this._cursorCanvas) g.lineTo(this._cursorCanvas.x, this._cursorCanvas.y);
+    g.endFill();
+
+    for (let i = 0; i < pts.length; i++) {
+      g.lineStyle(2 * invZ, 0x090d16, 1);
+      g.beginFill(i === 0 ? 0xfbbf24 : 0x4ade80, 1);
+      g.drawCircle(pts[i].x, pts[i].y, (i === 0 ? 8 : 5) * invZ);
+      g.endFill();
+    }
+  }
+
+  _drawPlanePickDraft(invZ) {
+    const g = this._gfx;
+    const pts = this._pickCorners;
+    const labels = ["1 TL", "2 TR", "3 BR", "4 BL"];
+
+    if (pts.length > 0) {
+      g.lineStyle(2.5 * invZ, 0x38bdf8, 0.95);
+      g.beginFill(0x38bdf8, 0.14);
+      g.moveTo(pts[0].x, pts[0].y);
+      for (let i = 1; i < pts.length; i++) g.lineTo(pts[i].x, pts[i].y);
+      if (this._cursorCanvas && pts.length < 4) g.lineTo(this._cursorCanvas.x, this._cursorCanvas.y);
+      if (pts.length >= 2) g.closePath();
+      g.endFill();
+    }
+
+    for (let i = 0; i < pts.length; i++) {
+      const color = i < 2 ? 0xfbbf24 : 0x38bdf8;
+      g.lineStyle(2.5 * invZ, 0x090d16, 1);
+      g.beginFill(color, 1);
+      g.drawCircle(pts[i].x, pts[i].y, 9 * invZ);
+      g.endFill();
+      this._addLabel(labels[i], pts[i].x, pts[i].y - 18 * invZ, color, invZ);
+    }
+
+    if (this._cursorCanvas && pts.length < 4) {
+      const nextColor = pts.length < 2 ? 0xfbbf24 : 0x38bdf8;
+      g.lineStyle(2 * invZ, nextColor, 0.85);
+      g.drawCircle(this._cursorCanvas.x, this._cursorCanvas.y, 7 * invZ);
+      this._addLabel(labels[pts.length], this._cursorCanvas.x, this._cursorCanvas.y - 18 * invZ, nextColor, invZ);
     }
   }
 
@@ -466,13 +794,16 @@ export class StageCanvasEditor {
       }
 
       const dy = Number(mask.depthY) || 500;
-      const lineLeft = minX - 36 * invZ;
-      const lineRight = maxX + 36 * invZ;
-      const lineMid = (lineLeft + lineRight) * 0.5;
+      const lineMid = Number.isFinite(Number(mask.depthX)) && mask.depthX !== null && mask.depthX !== ""
+        ? Number(mask.depthX)
+        : (minX + maxX) * 0.5;
+      const halfSpan = Math.max(80 * invZ, (maxX - minX) * 0.5 + 36 * invZ);
+      const primary = this.stage?.planes?.[0];
+      const hDir = primary?.getHorizonDirection?.() ?? { tx: 1, ty: 0 };
 
       g.lineStyle(3 * invZ, 0xf43f5e, 0.95);
-      g.moveTo(lineLeft, dy);
-      g.lineTo(lineRight, dy);
+      g.moveTo(lineMid - hDir.tx * halfSpan, dy - hDir.ty * halfSpan);
+      g.lineTo(lineMid + hDir.tx * halfSpan, dy + hDir.ty * halfSpan);
 
       this._registerHandle({
         id: `mdepth:${mask.id}`,
@@ -642,7 +973,20 @@ export class StageCanvasEditor {
       return;
     }
 
-    if (this.mode === EDITOR_MODES.MASK_POLYGON) {
+    if (this.mode === EDITOR_MODES.PLANE_PICK) {
+      event.preventDefault();
+      event.stopPropagation();
+      event.stopImmediatePropagation();
+      this._pickCorners.push({ x: Math.round(pos.x), y: Math.round(pos.y) });
+      if (this._pickCorners.length >= 4) {
+        await this._finishPlanePick();
+      } else {
+        this.redraw();
+      }
+      return;
+    }
+
+    if (this.mode === EDITOR_MODES.MASK_POLYGON || this.mode === EDITOR_MODES.WALKABLE_TRACE) {
       event.preventDefault();
       event.stopPropagation();
       event.stopImmediatePropagation();
@@ -650,7 +994,8 @@ export class StageCanvasEditor {
       if (this._polygonDraft.length >= 3) {
         const first = this._polygonDraft[0];
         if (Math.hypot(pos.x - first.x, pos.y - first.y) <= HIT_RADIUS_SCREEN_PX / getCanvasZoom() || event.detail >= 2) {
-          await this._finishPolygonMask();
+          if (this.mode === EDITOR_MODES.WALKABLE_TRACE) await this._finishWalkablePolygon();
+          else await this._finishPolygonMask();
           return;
         }
       }
@@ -685,7 +1030,13 @@ export class StageCanvasEditor {
     const pos = clientToCanvasCoords(event.clientX, event.clientY);
     this._cursorCanvas = pos;
 
-    if (this.mode === EDITOR_MODES.MASK_POLYGON && this._polygonDraft.length > 0) {
+    if (this.mode === EDITOR_MODES.PLANE_PICK) {
+      if (this._boardEl) this._boardEl.style.cursor = "crosshair";
+      this.redraw();
+      return;
+    }
+
+    if ((this.mode === EDITOR_MODES.MASK_POLYGON || this.mode === EDITOR_MODES.WALKABLE_TRACE) && this._polygonDraft.length > 0) {
       this.redraw();
       return;
     }
@@ -696,7 +1047,46 @@ export class StageCanvasEditor {
       const d = this._dragState;
 
       if (d.type === "plane-corner") {
-        d.plane.corners[d.cornerIdx] = { x: Math.round(pos.x), y: Math.round(pos.y) };
+        const nx = Math.round(pos.x);
+        const ny = Math.round(pos.y);
+        d.plane.corners[d.cornerIdx] = { x: nx, y: ny };
+        if (event.shiftKey && d.pairIdx !== undefined && d.mirrorMid) {
+          const ax = d.rollAxis?.tx ?? 1;
+          const ay = d.rollAxis?.ty ?? 0;
+          const vx = nx - d.mirrorMid.x;
+          const vy = ny - d.mirrorMid.y;
+          const proj = vx * ax + vy * ay;
+          d.plane.corners[d.pairIdx] = {
+            x: Math.round(nx - 2 * proj * ax),
+            y: Math.round(ny - 2 * proj * ay)
+          };
+        }
+      } else if (d.type === "plane-roll") {
+        const ang = Math.atan2(pos.y - d.pivot.y, pos.x - d.pivot.x) - d.startAngle;
+        const cos = Math.cos(ang);
+        const sin = Math.sin(ang);
+        d.plane.corners = d.origCorners.map((c) => {
+          const dx = c.x - d.pivot.x;
+          const dy = c.y - d.pivot.y;
+          return {
+            x: Math.round(d.pivot.x + dx * cos - dy * sin),
+            y: Math.round(d.pivot.y + dx * sin + dy * cos)
+          };
+        });
+      } else if (d.type === "plane-vp") {
+        const candTL = {
+          x: Math.round(d.bl.x + (pos.x - d.bl.x) * d.tL),
+          y: Math.round(d.bl.y + (pos.y - d.bl.y) * d.tL)
+        };
+        const candTR = {
+          x: Math.round(d.br.x + (pos.x - d.br.x) * d.tR),
+          y: Math.round(d.br.y + (pos.y - d.br.y) * d.tR)
+        };
+        const nextCorners = [candTL, candTR, d.br, d.bl];
+        if (isQuadConvex(nextCorners)) {
+          d.plane.corners[0] = candTL;
+          d.plane.corners[1] = candTR;
+        }
       } else if (d.type === "plane-edge") {
         const dx = pos.x - d.startPos.x, dy = pos.y - d.startPos.y;
         d.plane.corners[d.idxA] = { x: Math.round(d.origA.x + dx), y: Math.round(d.origA.y + dy) };
@@ -707,6 +1097,7 @@ export class StageCanvasEditor {
       } else if (d.type === "mask-vertex") {
         d.mask.polygon[d.vertexIdx] = { x: Math.round(pos.x), y: Math.round(pos.y) };
       } else if (d.type === "mask-depth") {
+        d.mask.depthX = Math.round(d.midX);
         d.mask.depthY = Math.round(pos.y);
         const match = resolveTokenPlane(d.midX, pos.y, 0, this.stage?.planes ?? []);
         if (match) { d.mask.depthV = Number(match.v.toFixed(4)); d.mask.planeId = match.planeId; }
@@ -745,7 +1136,7 @@ export class StageCanvasEditor {
     if (this._boardEl) {
       this._boardEl.style.cursor = hovered
         ? (hovered.cursor || "grab")
-        : ((this.mode === EDITOR_MODES.MASK_POLYGON || this.mode === EDITOR_MODES.LIGHT) ? "crosshair" : "");
+        : ((this.mode === EDITOR_MODES.MASK_POLYGON || this.mode === EDITOR_MODES.WALKABLE_TRACE || this.mode === EDITOR_MODES.LIGHT) ? "crosshair" : "");
     }
     if (nextHoverId !== this._hoveredHandleId) {
       this._hoveredHandleId = nextHoverId;
@@ -769,17 +1160,61 @@ export class StageCanvasEditor {
     if (this.mode === EDITOR_MODES.NONE) return;
     if (event.key === "Escape") {
       this._polygonDraft = [];
+      this._pickCorners = [];
       this._dragState = null;
       this._draftConfig = null;
       this.setMode(EDITOR_MODES.NONE);
+    } else if (event.key === "Enter" && this.mode === EDITOR_MODES.WALKABLE_TRACE && this._polygonDraft.length >= 3) {
+      event.preventDefault();
+      await this._finishWalkablePolygon();
     } else if (event.key === "Enter" && this.mode === EDITOR_MODES.MASK_POLYGON && this._polygonDraft.length >= 3) {
       event.preventDefault();
       await this._finishPolygonMask();
-    } else if (event.key === "Backspace" && this.mode === EDITOR_MODES.MASK_POLYGON && this._polygonDraft.length > 0) {
+    } else if (event.key === "Backspace" && this.mode === EDITOR_MODES.PLANE_PICK && this._pickCorners.length > 0) {
+      event.preventDefault();
+      this._pickCorners.pop();
+      this.redraw();
+    } else if (event.key === "Backspace" && (this.mode === EDITOR_MODES.MASK_POLYGON || this.mode === EDITOR_MODES.WALKABLE_TRACE) && this._polygonDraft.length > 0) {
       event.preventDefault();
       this._polygonDraft.pop();
       this.redraw();
     }
+  }
+
+  async _finishPlanePick() {
+    let pts = this._pickCorners.slice(0, 4);
+    this._pickCorners = [];
+    if (pts.length < 4) return;
+
+    if (!isQuadConvex(pts)) {
+      const cx = pts.reduce((s, p) => s + p.x, 0) / 4;
+      const cy = pts.reduce((s, p) => s + p.y, 0) / 4;
+      pts = [...pts].sort((a, b) => Math.atan2(a.y - cy, a.x - cx) - Math.atan2(b.y - cy, b.x - cx));
+      const topTwo = pts.map((p, idx) => ({ p, idx })).sort((a, b) => a.p.y - b.p.y).slice(0, 2);
+      const tlIdx = topTwo[0].p.x <= topTwo[1].p.x ? topTwo[0].idx : topTwo[1].idx;
+      pts = [pts[tlIdx], pts[(tlIdx + 1) % 4], pts[(tlIdx + 2) % 4], pts[(tlIdx + 3) % 4]];
+    }
+
+    const draft = deepCloneSafe(this._getWorkingConfig());
+    const target = draft.planes.find((p) => p.id === this.selectedPlaneId) ?? draft.planes[0];
+    if (!target) return;
+    target.corners = pts;
+    this.selectedPlaneId = target.id;
+    await saveSceneConfig(draft, canvas?.scene);
+    this.setMode(EDITOR_MODES.PLANE, target.id);
+  }
+
+  async _finishWalkablePolygon() {
+    if (this._polygonDraft.length < 3) return;
+    const pts = [...this._polygonDraft];
+    this._polygonDraft = [];
+
+    const draft = deepCloneSafe(this._getWorkingConfig());
+    const target = draft.planes.find((p) => p.id === this.selectedPlaneId) ?? draft.planes[0];
+    if (!target) return;
+    target.walkablePolygon = pts;
+    await saveSceneConfig(draft, canvas?.scene);
+    this.setMode(EDITOR_MODES.PLANE, target.id);
   }
 
   async _finishPolygonMask() {

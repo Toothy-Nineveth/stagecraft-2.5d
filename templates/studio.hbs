@@ -65,11 +65,38 @@
               <input type="color" data-plane-prop="color" value="{{activePlane.color}}" title="Grid tint" aria-label="Grid tint">
             </div>
 
+            <div class="stagecraft-action-row">
+              <button type="button" class="stagecraft-chip" data-action="toggleMode" data-mode="plane-pick" aria-pressed="{{isPlanePickMode}}" title="Click 4 floor corners on the photo">4-Pt</button>
+              <button type="button" class="stagecraft-chip" data-action="applyPreset" data-preset="street" title="1-point street perspective">Street</button>
+              <button type="button" class="stagecraft-chip" data-action="applyPreset" data-preset="horizon" title="Wide horizon perspective">Horizon</button>
+              <button type="button" class="stagecraft-chip" data-action="applyPreset" data-preset="room" title="Interior floor 3/4 view">Room</button>
+              <button type="button" class="stagecraft-chip" data-action="applyPreset" data-preset="iso" title="High isometric angle">Iso</button>
+              <button type="button" class="stagecraft-icon-btn" data-action="syncMapRatio" title="Sync W×D grid to scene aspect ratio" aria-label="Sync grid to map ratio"><i class="fa-solid fa-expand" aria-hidden="true"></i></button>
+            </div>
+
             <div class="stagecraft-grid-4">
-              <label class="stagecraft-mini-field"><span>W (sq)</span><input type="number" data-plane-prop="worldWidth" min="1" max="60" value="{{activePlane.worldWidth}}"></label>
-              <label class="stagecraft-mini-field"><span>D (sq)</span><input type="number" data-plane-prop="worldHeight" min="1" max="60" value="{{activePlane.worldHeight}}"></label>
+              <label class="stagecraft-mini-field"><span>W (sq)</span><input type="number" data-plane-prop="worldWidth" min="1" max="80" step="0.5" value="{{activePlane.worldWidth}}"></label>
+              <label class="stagecraft-mini-field"><span>D (sq)</span><input type="number" data-plane-prop="worldHeight" min="1" max="80" step="0.5" value="{{activePlane.worldHeight}}"></label>
               <label class="stagecraft-mini-field"><span>Elev</span><input type="number" data-plane-prop="baseElevation" value="{{activePlane.baseElevation}}"></label>
               <label class="stagecraft-mini-field"><span>Slope</span><input type="number" data-plane-prop="slopeEndElevation" value="{{activePlane.slopeEndElevation}}"></label>
+            </div>
+
+            <div class="stagecraft-slider-line" title="Slide until the floor dimension bar matches the real distance across the calibration quad">
+              <label for="sc-plane-span">Span</label>
+              <input type="range" id="sc-plane-span" data-span-slider="true" min="{{spanSlider.min}}" max="{{spanSlider.max}}" step="{{spanSlider.step}}" value="{{spanSlider.value}}">
+              <output class="stagecraft-range-val" for="sc-plane-span">{{spanSlider.label}}</output>
+            </div>
+
+            <div class="stagecraft-slider-line" title="Push the horizon farther away or pull it closer">
+              <label for="sc-plane-far">Far</label>
+              <input type="range" id="sc-plane-far" data-plane-prop="depthCurve" min="0.3" max="3.0" step="0.05" value="{{activePlane.depthCurve}}">
+              <output class="stagecraft-range-val" for="sc-plane-far">{{activePlane.depthCurve}}×</output>
+            </div>
+
+            <div class="stagecraft-slider-line" title="Perspective scale deformation strength (0 = flat, 1 = natural, 2.5 = dramatic)">
+              <label for="sc-plane-deform">Deform</label>
+              <input type="range" id="sc-plane-deform" data-plane-prop="perspectiveDeform" min="0" max="2.5" step="0.05" value="{{activePlane.perspectiveDeform}}">
+              <output class="stagecraft-range-val" for="sc-plane-deform">{{activePlane.perspectiveDeform}}×</output>
             </div>
 
             <div class="stagecraft-slider-line">
@@ -78,6 +105,46 @@
               <output class="stagecraft-range-val" for="sc-plane-refscale">{{activePlane.referenceScale}}×</output>
             </div>
           </div>
+
+          <details class="stagecraft-fold" {{#if isPlaneMode}}open{{/if}}>
+            <summary><span>Roll, Clip &amp; Bounds</span></summary>
+            <div class="stagecraft-fold-body">
+              <div class="stagecraft-slider-line">
+                <label for="sc-shape-horizon">Horizon</label>
+                <input type="range" id="sc-shape-horizon" data-shape-prop="horizonPct" min="4" max="88" step="1" value="{{shapeSliders.horizonPct}}">
+                <output class="stagecraft-range-val" for="sc-shape-horizon">{{shapeSliders.horizonPct}}%</output>
+              </div>
+              <div class="stagecraft-slider-line">
+                <label for="sc-shape-pinch">Pinch</label>
+                <input type="range" id="sc-shape-pinch" data-shape-prop="pinchPct" min="8" max="120" step="1" value="{{shapeSliders.pinchPct}}">
+                <output class="stagecraft-range-val" for="sc-shape-pinch">{{shapeSliders.pinchPct}}%</output>
+              </div>
+              <div class="stagecraft-slider-line" title="Camera roll (Dutch angle) without shearing">
+                <label for="sc-shape-tilt">Roll</label>
+                <input type="range" id="sc-shape-tilt" data-shape-prop="tiltDeg" min="-35" max="35" step="1" value="{{shapeSliders.tiltDeg}}">
+                <output class="stagecraft-range-val" for="sc-shape-tilt">{{shapeSliders.tiltDeg}}°</output>
+              </div>
+              <div class="stagecraft-slider-line" title="Far-clip margin below the tilted horizon line">
+                <label for="sc-plane-margin">Clip</label>
+                <input type="range" id="sc-plane-margin" data-plane-prop="horizonMarginPx" min="6" max="180" step="2" value="{{activePlane.horizonMarginPx}}">
+                <output class="stagecraft-range-val" for="sc-plane-margin">{{activePlane.horizonMarginPx}}px</output>
+              </div>
+              <div class="stagecraft-action-row">
+                <label class="stagecraft-check-pill" title="Project infinite floor across full viewport instead of clamping to calibration square">
+                  <input type="checkbox" data-plane-prop="unbounded" {{#if activePlane.unbounded}}checked{{/if}}>
+                  <span>Infinite Floor</span>
+                </label>
+                <button type="button" class="stagecraft-chip" data-action="toggleMode" data-mode="walkable-trace" aria-pressed="{{isWalkTraceMode}}" title="Trace independent playable floor boundary polygon">
+                  <i class="fa-solid fa-draw-polygon" aria-hidden="true"></i><span>Walk Area</span>
+                </button>
+                {{#if hasWalkablePolygon}}
+                  <button type="button" class="stagecraft-icon-btn stagecraft-danger-btn" data-action="clearWalkable" title="Clear walkable polygon" aria-label="Clear walkable polygon">
+                    <i class="fa-solid fa-xmark" aria-hidden="true"></i>
+                  </button>
+                {{/if}}
+              </div>
+            </div>
+          </details>
 
           {{#if selectedToken}}
             <div class="stagecraft-card" title="WASD / Arrows step toward horizon & camera · Shift = half step · Q/E = height">

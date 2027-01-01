@@ -2,7 +2,7 @@
 // stage sits safely in canvas.environment between primary & effects; editor lives on canvas.controls
 
 import { getSceneConfig } from "../core/scene-data.mjs";
-import { getSceneBackgroundSprite, loadTextureSafe } from "../core/foundry-compat.mjs";
+import { getSceneBackgroundSprite, getSceneRect, loadTextureSafe } from "../core/foundry-compat.mjs";
 import { assignExactDepthOrder, compilePlanes, computeDepthSortKey, resolveTokenPlane } from "../math/plane-solver.mjs";
 import { AmbientColorSampler, evaluateLightFlicker } from "./ambient-sampler.mjs";
 import { CutoutActor } from "./cutout-actor.mjs";
@@ -315,11 +315,13 @@ export class StageRenderer {
   _syncReflectionPlaneMasks() {
     if (!this.reflectionsLayer) return;
 
-    let sig = "";
+    const sceneRect = getSceneRect();
+    let sig = `${sceneRect.x},${sceneRect.y},${sceneRect.width},${sceneRect.height}|`;
     for (const p of this.planes) {
       if (!p.data.reflection?.enabled) continue;
       const c = p.corners;
-      sig += `${p.id}:${c[0].x},${c[0].y},${c[1].x},${c[1].y},${c[2].x},${c[2].y},${c[3].x},${c[3].y}|`;
+      const wp = p.data.walkablePolygon ?? [];
+      sig += `${p.id}:${p.unbounded}:${p.horizonMarginPx}:${c[0].x},${c[0].y},${c[1].x},${c[1].y},${c[2].x},${c[2].y},${c[3].x},${c[3].y}:${wp.length}|`;
     }
     if (sig === this._lastPlaneSig) return;
     this._lastPlaneSig = sig;
@@ -333,14 +335,17 @@ export class StageRenderer {
       if (!plane.data.reflection?.enabled) continue;
       const container = new PIXI.Container();
       const maskGfx = new PIXI.Graphics();
-      const [c0, c1, c2, c3] = plane.corners;
-      maskGfx.beginFill(0xffffff, 1);
-      maskGfx.moveTo(c0.x, c0.y);
-      maskGfx.lineTo(c1.x, c1.y);
-      maskGfx.lineTo(c2.x, c2.y);
-      maskGfx.lineTo(c3.x, c3.y);
-      maskGfx.closePath();
-      maskGfx.endFill();
+      const poly = (Array.isArray(plane.data.walkablePolygon) && plane.data.walkablePolygon.length >= 3)
+        ? plane.data.walkablePolygon
+        : (plane.unbounded ? plane.getVisibleGroundPolygon(sceneRect, plane.horizonMarginPx) : plane.corners);
+
+      if (poly.length >= 3) {
+        maskGfx.beginFill(0xffffff, 1);
+        maskGfx.moveTo(poly[0].x, poly[0].y);
+        for (let i = 1; i < poly.length; i++) maskGfx.lineTo(poly[i].x, poly[i].y);
+        maskGfx.closePath();
+        maskGfx.endFill();
+      }
 
       container.mask = maskGfx;
       this.reflectionsLayer.addChild(maskGfx, container);
@@ -478,11 +483,33 @@ export class StageRenderer {
     this.maskEntries.set(mask.id, { container, mask, sprite, alphaMaskTex: null });
   }
 
+  _getMaskDepthAnchor(mask) {
+    const dy = Number(mask.depthY) || 500;
+    if (Number.isFinite(Number(mask.depthX)) && mask.depthX !== null && mask.depthX !== "") {
+      return { x: Number(mask.depthX), y: dy };
+    }
+    if (mask.mode === "polygon" && mask.polygon?.length) {
+      const avgX = mask.polygon.reduce((s, p) => s + p.x, 0) / mask.polygon.length;
+      return { x: avgX, y: dy };
+    }
+    if (mask.mode === "cutout" && mask.bounds) {
+      return { x: (Number(mask.bounds.x) || 0) + (Number(mask.bounds.width) || 0) * 0.5, y: dy };
+    }
+    return { x: 800, y: dy };
+  }
+
+  _getProjectiveSortDepth(x, y) {
+    const primary = this.planes[0];
+    if (primary?.valid) return primary.getProjectiveSortKey(x, y);
+    return y;
+  }
+
   _syncOcclusionDepthKeys() {
     for (const entry of this.maskEntries.values()) {
       const m = entry.mask;
+      const anchor = this._getMaskDepthAnchor(m);
       entry.container.zIndex = computeDepthSortKey({
-        canvasY: Number(m.depthY) || 500,
+        canvasY: this._getProjectiveSortDepth(anchor.x, anchor.y),
         isMask: true,
         maskElevationTop: Number(m.elevationTop) || 12
       });
@@ -637,10 +664,11 @@ export class StageRenderer {
       depthItems.length = 0;
 
       for (const entry of this.maskEntries.values()) {
+        const anchor = this._getMaskDepthAnchor(entry.mask);
         depthItems.push({
           id: `mask:${entry.mask.id}`,
           kind: "mask",
-          groundY: Number(entry.mask.depthY) || 500,
+          groundY: this._getProjectiveSortDepth(anchor.x, anchor.y),
           elevationTop: Number(entry.mask.elevationTop ?? 12),
           elevationAboveFloor: 0,
           floorElevation: 0,
@@ -671,7 +699,7 @@ export class StageRenderer {
           depthItems.push({
             id: `token:${id}`,
             kind: "token",
-            groundY: cy,
+            groundY: this._getProjectiveSortDepth(cx, cy),
             elevationTop: 0,
             elevationAboveFloor: planeResult.elevationAboveFloor,
             floorElevation: planeResult.floorElevation,
@@ -706,7 +734,7 @@ export class StageRenderer {
             depthItems.push({
               id: `preview:${pKey}`,
               kind: "token",
-              groundY: cy,
+              groundY: this._getProjectiveSortDepth(cx, cy),
               elevationTop: 0,
               elevationAboveFloor: pRes.elevationAboveFloor,
               floorElevation: pRes.floorElevation,

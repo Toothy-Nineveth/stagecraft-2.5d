@@ -2,11 +2,13 @@
 
 import { EDITOR_MODES, MODULE_ID, REFLECTION_TYPES } from "../core/constants.mjs";
 import {
+  computeMapRatioGridSize,
   createDefaultPlane,
   createDefaultPlaneLight,
   getSceneConfig,
   saveSceneConfig
 } from "../core/scene-data.mjs";
+import { isQuadConvex } from "../math/homography.mjs";
 import {
   deepCloneSafe,
   getApplicationV2,
@@ -30,6 +32,99 @@ function setNestedProp(obj, path, value) {
   cur[parts[parts.length - 1]] = value;
 }
 
+export function computeCalibratedGridFromSpan(spanDistance, gridDistance = 5, curWorldW = 8, curWorldH = 6) {
+  const gDist = Math.max(0.5, Number(gridDistance) || 5);
+  const targetSpan = Math.max(gDist, Number(spanDistance) || gDist * 8);
+  const nextW = Math.max(1, Math.min(80, Number((targetSpan / gDist).toFixed(2))));
+  const aspect = Math.max(0.15, Math.min(6, (Number(curWorldH) || 6) / Math.max(0.5, Number(curWorldW) || 8)));
+  const nextH = Math.max(1, Math.min(80, Number((nextW * aspect).toFixed(2))));
+  return { worldWidth: nextW, worldHeight: nextH };
+}
+
+export function formatDistanceSpan(squares, gridDistance = 5, units = "ft") {
+  const val = Math.round(Math.max(0.25, Number(squares) || 1) * Math.max(0.5, Number(gridDistance) || 5) * 10) / 10;
+  const numStr = Number.isInteger(val) ? String(val) : val.toFixed(1);
+  return `${numStr} ${units || "ft"}`;
+}
+
+export function buildPlanePresetCorners(preset, rect) {
+  const r = rect ?? { x: 0, y: 0, width: 1600, height: 900 };
+  const presets = {
+    street:  [[0.42, 0.56], [0.58, 0.56], [0.76, 0.90], [0.24, 0.90]],
+    horizon: [[0.34, 0.52], [0.66, 0.52], [0.80, 0.90], [0.20, 0.90]],
+    room:    [[0.30, 0.44], [0.70, 0.44], [0.84, 0.88], [0.16, 0.88]],
+    iso:     [[0.26, 0.34], [0.74, 0.34], [0.82, 0.86], [0.18, 0.86]]
+  };
+  const coords = presets[preset] ?? presets.street;
+  return coords.map(([fx, fy]) => ({
+    x: Math.round(r.x + r.width * fx),
+    y: Math.round(r.y + r.height * fy)
+  }));
+}
+
+export function extractPlaneShapeSliders(corners, rect) {
+  const r = rect ?? { x: 0, y: 0, width: 1600, height: 900 };
+  if (!Array.isArray(corners) || corners.length !== 4) {
+    return { horizonPct: 56, pinchPct: 50, tiltDeg: 0 };
+  }
+  const [tl, tr, br, bl] = corners;
+  const farMidY = (tl.y + tr.y) * 0.5;
+  const farW = Math.hypot(tr.x - tl.x, tr.y - tl.y);
+  const nearW = Math.max(20, Math.hypot(br.x - bl.x, br.y - bl.y));
+  const farAng = Math.atan2(tr.y - tl.y, tr.x - tl.x);
+  const nearAng = Math.atan2(br.y - bl.y, br.x - bl.x);
+  const avgAng = (farAng + nearAng) * 0.5;
+  const horizonPct = Math.round(Math.min(88, Math.max(4, ((farMidY - r.y) / Math.max(1, r.height)) * 100)));
+  const pinchPct = Math.round(Math.min(120, Math.max(8, (farW / nearW) * 100)));
+  const tiltDeg = Math.round(Math.min(35, Math.max(-35, (avgAng * 180) / Math.PI)));
+  return { horizonPct, pinchPct, tiltDeg };
+}
+
+export function applyPlaneShapePatch(corners, rect, patch) {
+  const r = rect ?? { x: 0, y: 0, width: 1600, height: 900 };
+  if (!Array.isArray(corners) || corners.length !== 4) return corners;
+  const [tl, tr, br, bl] = corners;
+  const cur = extractPlaneShapeSliders(corners, r);
+  const horizonPct = patch.horizonPct ?? cur.horizonPct;
+  const pinchPct = patch.pinchPct ?? cur.pinchPct;
+  const tiltDeg = patch.tiltDeg ?? cur.tiltDeg;
+
+  const farMidX = (tl.x + tr.x) * 0.5;
+  const farMidY = (tl.y + tr.y) * 0.5;
+  const nearMidX = (bl.x + br.x) * 0.5;
+  const nearMidY = (bl.y + br.y) * 0.5;
+
+  const pivotX = (farMidX + nearMidX) * 0.5;
+  const pivotY = (farMidY + nearMidY) * 0.5;
+
+  const nearW = Math.max(20, Math.hypot(br.x - bl.x, br.y - bl.y));
+  const farW = Math.max(16, nearW * (pinchPct / 100));
+
+  const targetFarMidY = patch.horizonPct !== undefined ? r.y + (r.height * horizonPct) / 100 : farMidY;
+  const depthSpan = Math.max(24, Math.hypot(nearMidX - farMidX, nearMidY - targetFarMidY));
+  const rollRad = (tiltDeg * Math.PI) / 180;
+  const tx = Math.cos(rollRad);
+  const ty = Math.sin(rollRad);
+  const nx = -ty;
+  const ny = tx;
+
+  const newFarMidX = patch.horizonPct !== undefined ? farMidX : pivotX - nx * (depthSpan * 0.5);
+  const newFarMidY = patch.horizonPct !== undefined ? targetFarMidY : pivotY - ny * (depthSpan * 0.5);
+  const newNearMidX = patch.horizonPct !== undefined ? nearMidX : pivotX + nx * (depthSpan * 0.5);
+  const newNearMidY = patch.horizonPct !== undefined ? nearMidY : pivotY + ny * (depthSpan * 0.5);
+
+  const halfFar = farW * 0.5;
+  const halfNear = nearW * 0.5;
+
+  const next = [
+    { x: Math.round(newFarMidX - tx * halfFar), y: Math.round(newFarMidY - ty * halfFar) },
+    { x: Math.round(newFarMidX + tx * halfFar), y: Math.round(newFarMidY + ty * halfFar) },
+    { x: Math.round(newNearMidX + tx * halfNear), y: Math.round(newNearMidY + ty * halfNear) },
+    { x: Math.round(newNearMidX - tx * halfNear), y: Math.round(newNearMidY - ty * halfNear) }
+  ];
+  return isQuadConvex(next) ? next : corners;
+}
+
 export class StagecraftStudioApp extends HandlebarsApplicationMixin(ApplicationV2) {
   static DEFAULT_OPTIONS = {
     id: "stagecraft-25d-studio",
@@ -50,6 +145,9 @@ export class StagecraftStudioApp extends HandlebarsApplicationMixin(ApplicationV
       addPlane: StagecraftStudioApp._onAddPlane,
       resetPlaneCorners: StagecraftStudioApp._onResetPlaneCorners,
       deletePlane: StagecraftStudioApp._onDeletePlane,
+      applyPreset: StagecraftStudioApp._onApplyPreset,
+      syncMapRatio: StagecraftStudioApp._onSyncMapRatio,
+      clearWalkable: StagecraftStudioApp._onClearWalkable,
       uploadPngMask: StagecraftStudioApp._onUploadPngMask,
       focusMask: StagecraftStudioApp._onFocusMask,
       deleteMask: StagecraftStudioApp._onDeleteMask,
@@ -87,6 +185,18 @@ export class StagecraftStudioApp extends HandlebarsApplicationMixin(ApplicationV
       this.selectedPlaneId = config.planes[0]?.id ?? null;
     }
     const activePlane = config.planes.find((p) => p.id === this.selectedPlaneId) ?? config.planes[0] ?? null;
+    const shapeSliders = extractPlaneShapeSliders(activePlane?.corners, getSceneRect());
+    const gridDist = Math.max(0.5, Number(canvas?.scene?.grid?.distance) || 5);
+    const gridUnits = canvas?.scene?.grid?.units || "ft";
+    const spanDist = Math.round((Number(activePlane?.worldWidth) || 8) * gridDist * 10) / 10;
+    const spanSlider = {
+      min: gridDist,
+      max: Math.max(gridDist * 40, Math.ceil(spanDist * 1.5)),
+      step: Math.max(1, Number((gridDist * 0.5).toFixed(1))),
+      value: spanDist,
+      label: formatDistanceSpan(activePlane?.worldWidth || 8, gridDist, gridUnits),
+      units: gridUnits
+    };
     const editorMode = this.controller.canvasEditor?.mode ?? EDITOR_MODES.NONE;
     const linkedSet = new Set((activePlane?.links ?? []).map((l) => l.targetPlaneId ?? l));
 
@@ -112,12 +222,17 @@ export class StagecraftStudioApp extends HandlebarsApplicationMixin(ApplicationV
       ...context,
       config,
       activePlane,
+      shapeSliders,
+      spanSlider,
       selectedToken,
       isPlanesTab: this.activeTab === "planes",
       isDepthTab: this.activeTab === "depth",
       isLightingTab: this.activeTab === "lighting",
       isCutoutsTab: this.activeTab === "cutouts",
       isPlaneMode: editorMode === EDITOR_MODES.PLANE,
+      isPlanePickMode: editorMode === EDITOR_MODES.PLANE_PICK,
+      isWalkTraceMode: editorMode === EDITOR_MODES.WALKABLE_TRACE,
+      hasWalkablePolygon: Array.isArray(activePlane?.walkablePolygon) && activePlane.walkablePolygon.length >= 3,
       isMaskPolyMode: editorMode === EDITOR_MODES.MASK_POLYGON,
       isMaskEditMode: editorMode === EDITOR_MODES.MASK_EDIT,
       isLightMode: editorMode === EDITOR_MODES.LIGHT,
@@ -175,8 +290,10 @@ export class StagecraftStudioApp extends HandlebarsApplicationMixin(ApplicationV
         r.style.setProperty("--attr-min", r.min || "0");
         r.style.setProperty("--attr-max", r.max || "100");
         r.style.setProperty("--control-value", r.value);
+        const formatted = this._formatRangeOutput(r.id, r.value);
+        r.setAttribute("aria-valuetext", formatted);
         const out = root.querySelector(`output[for="${r.id}"]`);
-        if (out) out.textContent = this._formatRangeOutput(r.id, r.value);
+        if (out) out.textContent = formatted;
       };
       sync();
       r.addEventListener("input", sync, { signal });
@@ -250,7 +367,15 @@ export class StagecraftStudioApp extends HandlebarsApplicationMixin(ApplicationV
 
   _formatRangeOutput(id, val) {
     if (id === "sc-tok-depth") return `${Math.round(Number(val) * 100)}%`;
-    if (id === "sc-plane-refscale") return `${Number(val).toFixed(2)}×`;
+    if (id === "sc-plane-span") {
+      const units = canvas?.scene?.grid?.units || "ft";
+      const n = Math.round(Number(val) * 10) / 10;
+      return `${Number.isInteger(n) ? n : n.toFixed(1)} ${units}`;
+    }
+    if (id === "sc-shape-horizon" || id === "sc-shape-pinch") return `${Math.round(Number(val))}%`;
+    if (id === "sc-shape-tilt") return `${Math.round(Number(val))}°`;
+    if (id === "sc-plane-margin") return `${Math.round(Number(val))}px`;
+    if (id === "sc-plane-refscale" || id === "sc-plane-far" || id === "sc-plane-deform") return `${Number(val).toFixed(2)}×`;
     if (id === "sc-sun-az" || id === "sc-sun-alt") return `${Math.round(Number(val))}°`;
     if (id === "sc-fade-ms") return `${Math.round(Number(val))}ms`;
     if (id === "sc-refl-blur" || id === "sc-dof-far" || id === "sc-dof-near" || id === "sc-sun-soft" || id === "sc-border-w" || id === "sc-hop-h") {
@@ -280,9 +405,30 @@ export class StagecraftStudioApp extends HandlebarsApplicationMixin(ApplicationV
     if (el.dataset.path) {
       setNestedProp(draft, el.dataset.path, this._readInputValue(el));
       mutated = true;
+    } else if (el.dataset.spanSlider) {
+      const plane = draft.planes.find((p) => p.id === this.selectedPlaneId) ?? draft.planes[0];
+      if (plane) {
+        const gridDist = Math.max(0.5, Number(canvas?.scene?.grid?.distance) || 5);
+        const sized = computeCalibratedGridFromSpan(this._readInputValue(el), gridDist, plane.worldWidth, plane.worldHeight);
+        plane.worldWidth = sized.worldWidth;
+        plane.worldHeight = sized.worldHeight;
+        const wInput = this.element?.querySelector('[data-plane-prop="worldWidth"]');
+        const hInput = this.element?.querySelector('[data-plane-prop="worldHeight"]');
+        if (wInput) wInput.value = String(sized.worldWidth);
+        if (hInput) hInput.value = String(sized.worldHeight);
+        mutated = true;
+      }
     } else if (el.dataset.planeProp) {
       const plane = draft.planes.find((p) => p.id === this.selectedPlaneId) ?? draft.planes[0];
       if (plane) { setNestedProp(plane, el.dataset.planeProp, this._readInputValue(el)); mutated = true; }
+    } else if (el.dataset.shapeProp) {
+      const plane = draft.planes.find((p) => p.id === this.selectedPlaneId) ?? draft.planes[0];
+      if (plane) {
+        plane.corners = applyPlaneShapePatch(plane.corners, getSceneRect(), {
+          [el.dataset.shapeProp]: this._readInputValue(el)
+        });
+        mutated = true;
+      }
     } else if (el.dataset.linkPlaneId) {
       const plane = draft.planes.find((p) => p.id === this.selectedPlaneId) ?? draft.planes[0];
       if (plane) {
@@ -304,6 +450,18 @@ export class StagecraftStudioApp extends HandlebarsApplicationMixin(ApplicationV
 
     this._pendingConfig = draft;
     this.controller.stageRenderer.applyTransientConfig(draft);
+    if (
+      el.dataset.shapeProp
+      || el.dataset.spanSlider
+      || el.dataset.planeProp === "worldWidth"
+      || el.dataset.planeProp === "worldHeight"
+      || el.dataset.planeProp === "depthCurve"
+      || el.dataset.planeProp === "horizonMarginPx"
+      || el.dataset.planeProp === "unbounded"
+    ) {
+      this.controller.canvasEditor?.redraw();
+      this.controller.canvasEditor?.syncHudSpanSlider?.();
+    }
 
     clearTimeout(this._saveTimer);
     if (isLiveInput) this._saveTimer = setTimeout(() => this._flushPendingConfig(), 260);
@@ -363,6 +521,7 @@ export class StagecraftStudioApp extends HandlebarsApplicationMixin(ApplicationV
     const n = cfg.planes.length + 1;
     const newPlane = createDefaultPlane(r, {
       name: `Plane ${n}`,
+      unbounded: false,
       color: n % 2 === 0 ? "#a855f7" : "#34d399",
       baseElevation: n === 2 ? 10 : (n - 1) * 5,
       slopeEndElevation: n === 2 ? 10 : (n - 1) * 5,
@@ -377,6 +536,41 @@ export class StagecraftStudioApp extends HandlebarsApplicationMixin(ApplicationV
     this.selectedPlaneId = newPlane.id;
     await saveSceneConfig(cfg, canvas.scene);
     this.controller.setEditorMode(EDITOR_MODES.PLANE, newPlane.id);
+    this.render();
+  }
+
+  static async _onApplyPreset(_ev, target) {
+    if (!canvas?.scene) return;
+    const preset = target.dataset.preset || "street";
+    const cfg = getSceneConfig(canvas.scene);
+    const plane = cfg.planes.find((p) => p.id === this.selectedPlaneId) ?? cfg.planes[0];
+    if (!plane) return;
+    plane.corners = buildPlanePresetCorners(preset, getSceneRect());
+    await saveSceneConfig(cfg, canvas.scene);
+    this.render();
+  }
+
+  static async _onSyncMapRatio() {
+    if (!canvas?.scene) return;
+    const cfg = getSceneConfig(canvas.scene);
+    const plane = cfg.planes.find((p) => p.id === this.selectedPlaneId) ?? cfg.planes[0];
+    if (!plane) return;
+    const maxAxis = Math.max(8, Number(plane.worldWidth) || 16, Number(plane.worldHeight) || 12);
+    const sized = computeMapRatioGridSize(getSceneRect(), maxAxis);
+    plane.worldWidth = sized.worldWidth;
+    plane.worldHeight = sized.worldHeight;
+    await saveSceneConfig(cfg, canvas.scene);
+    this.render();
+  }
+
+  static async _onClearWalkable() {
+    if (!canvas?.scene) return;
+    const cfg = getSceneConfig(canvas.scene);
+    const plane = cfg.planes.find((p) => p.id === this.selectedPlaneId) ?? cfg.planes[0];
+    if (!plane) return;
+    plane.walkablePolygon = [];
+    await saveSceneConfig(cfg, canvas.scene);
+    this.controller.canvasEditor?.redraw();
     this.render();
   }
 

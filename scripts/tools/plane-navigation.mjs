@@ -1,9 +1,8 @@
-// perspective WASD/arrows + horizon clamping + perspective grid snap so tokens actually walk to the horizon rahhhh
+import { getSceneRect } from "../core/foundry-compat.mjs";
+import { closestPointOnPolygon, isPointInPolygon, resolveTokenPlane } from "../math/plane-solver.mjs";
 
-import { resolveTokenPlane } from "../math/plane-solver.mjs";
-
-const HORIZON_MIN_V = 0.02;
-const CAMERA_MAX_V = 0.99;
+const BOUNDED_MIN_V = 0.02;
+const BOUNDED_MAX_V = 0.99;
 
 function isTypingTarget(el) {
   if (!el) return false;
@@ -11,7 +10,77 @@ function isTypingTarget(el) {
   return tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT" || Boolean(el.isContentEditable);
 }
 
-// step (du, dv) in perspective squares; dv < 0 walks to horizon, dv > 0 walks to camera
+export function clampCanvasPointToPlayable({ x, y, plane, sceneRect = null }) {
+  if (!plane?.valid) return { x, y, clamped: false };
+  const margin = plane.horizonMarginPx;
+  let cx = x;
+  let cy = y;
+  let clamped = false;
+
+  const hClamped = plane.clampScreenPointToHorizon(cx, cy, margin);
+  if (hClamped.clamped) {
+    cx = hClamped.x;
+    cy = hClamped.y;
+    clamped = true;
+  }
+
+  const walkPoly = plane.data.walkablePolygon;
+  if (Array.isArray(walkPoly) && walkPoly.length >= 3) {
+    if (!isPointInPolygon(cx, cy, walkPoly)) {
+      const snapped = closestPointOnPolygon(cx, cy, walkPoly);
+      cx = snapped.x;
+      cy = snapped.y;
+      clamped = true;
+      const reHorizon = plane.clampScreenPointToHorizon(cx, cy, margin);
+      if (reHorizon.clamped) {
+        cx = reHorizon.x;
+        cy = reHorizon.y;
+      }
+    }
+    return { x: cx, y: cy, clamped };
+  }
+
+  if (!plane.unbounded) {
+    const uv = plane.canvasToUV(cx, cy);
+    if (uv.valid) {
+      const nu = Math.min(0.99, Math.max(0.01, uv.u));
+      const nv = Math.min(BOUNDED_MAX_V, Math.max(BOUNDED_MIN_V, uv.v));
+      if (Math.abs(nu - uv.u) > 1e-4 || Math.abs(nv - uv.v) > 1e-4) {
+        const pt = plane.uvToCanvas(nu, nv);
+        if (pt.valid) {
+          cx = pt.x;
+          cy = pt.y;
+          clamped = true;
+        }
+      }
+    }
+    return { x: cx, y: cy, clamped };
+  }
+
+  const r = sceneRect ?? getSceneRect();
+  if (r) {
+    const pad = 10;
+    const minX = r.x + pad;
+    const maxX = r.x + r.width - pad;
+    const minY = r.y + pad;
+    const maxY = r.y + r.height - pad;
+    const nx = Math.min(maxX, Math.max(minX, cx));
+    const ny = Math.min(maxY, Math.max(minY, cy));
+    if (Math.abs(nx - cx) > 0.5 || Math.abs(ny - cy) > 0.5) {
+      cx = nx;
+      cy = ny;
+      clamped = true;
+      const reH = plane.clampScreenPointToHorizon(cx, cy, margin);
+      if (reH.clamped) {
+        cx = reH.x;
+        cy = reH.y;
+      }
+    }
+  }
+
+  return { x: cx, y: cy, clamped };
+}
+
 export function computePerspectiveStep({
   canvasX,
   canvasY,
@@ -20,72 +89,87 @@ export function computePerspectiveStep({
   dvSquares = 0,
   compiledPlanes,
   preferredPlaneId = null,
-  clampToPlane = true
+  clampToPlane = true,
+  sceneRect = null
 }) {
   const match = resolveTokenPlane(canvasX, canvasY, elevation, compiledPlanes, preferredPlaneId);
   if (!match?.plane?.valid) return null;
 
   const plane = match.plane;
-  const worldW = Math.max(1, Number(plane.data.worldWidth) || 10);
-  const worldH = Math.max(1, Number(plane.data.worldHeight) || 12);
+  const worldW = Math.max(1, Number(plane.data.worldWidth) || 8);
+  const worldH = Math.max(1, Number(plane.data.worldHeight) || 8);
 
-  let nextU = match.u + duSquares / worldW;
-  let nextV = match.v + dvSquares / worldH;
+  const nextU = match.u + duSquares / worldW;
+  const nextV = match.v + dvSquares / worldH;
 
-  // check if stepping crosses into a linked sub-plane before clamping
-  if (nextU < 0 || nextU > 1 || nextV < HORIZON_MIN_V || nextV > CAMERA_MAX_V) {
-    const rawPt = plane.uvToCanvas(nextU, nextV);
-    if (rawPt.valid) {
-      const linkedIds = new Set((plane.data.links ?? []).map((l) => (typeof l === "string" ? l : l?.targetPlaneId)));
-      for (const other of compiledPlanes) {
-        if (other.id === plane.id || !linkedIds.has(other.id)) continue;
-        const otherUV = other.canvasToUV(rawPt.x, rawPt.y);
-        if (otherUV.valid && otherUV.inside) {
-          const outPt = other.uvToCanvas(
-            Math.min(0.99, Math.max(0.01, otherUV.u)),
-            Math.min(CAMERA_MAX_V, Math.max(HORIZON_MIN_V, otherUV.v))
-          );
-          if (outPt.valid) {
-            return {
-              x: outPt.x,
-              y: outPt.y,
-              planeId: other.id,
-              u: otherUV.u,
-              v: otherUV.v,
-              depth: other.getNormalizedDepth(otherUV.u, otherUV.v),
-              floorElevation: other.getFloorElevationAtUV(otherUV.u, otherUV.v),
-              autoSnapElevation: Boolean(other.data.autoSnapElevation)
-            };
-          }
-        }
+  let rawPt = plane.uvToCanvas(nextU, nextV);
+  const crossedHorizon = !rawPt.valid || (plane.vanishingLine.finite && !plane.isBelowHorizon(rawPt.x, rawPt.y, plane.horizonMarginPx));
+
+  if (crossedHorizon) {
+    const s0 = plane.signedDistanceToHorizon(canvasX, canvasY);
+    const probe = plane.uvToCanvas(match.u + (nextU - match.u) * 0.01, match.v + (nextV - match.v) * 0.01);
+    const s1 = probe.valid ? plane.signedDistanceToHorizon(probe.x, probe.y) : s0;
+    const ds = s1 - s0;
+    if (probe.valid && ds < -1e-6) {
+      const t = (plane.horizonMarginPx - s0) / ds;
+      rawPt = {
+        x: canvasX + (probe.x - canvasX) * t,
+        y: canvasY + (probe.y - canvasY) * t,
+        valid: true
+      };
+    } else {
+      const h = plane.clampScreenPointToHorizon(canvasX, canvasY, plane.horizonMarginPx);
+      rawPt = { x: h.x, y: h.y, valid: true };
+    }
+  }
+
+  const linkedIds = new Set((plane.data.links ?? []).map((l) => (typeof l === "string" ? l : l?.targetPlaneId)));
+  if (linkedIds.size > 0 && rawPt.valid) {
+    for (const other of compiledPlanes) {
+      if (other.id === plane.id || !linkedIds.has(other.id)) continue;
+      const otherWalk = other.data.walkablePolygon;
+      const otherUV = other.canvasToUV(rawPt.x, rawPt.y);
+      const inOther = Array.isArray(otherWalk) && otherWalk.length >= 3
+        ? isPointInPolygon(rawPt.x, rawPt.y, otherWalk)
+        : (otherUV.valid && otherUV.inside);
+      if (inOther && other.isBelowHorizon(rawPt.x, rawPt.y, other.horizonMarginPx)) {
+        const clampedOther = clampToPlane
+          ? clampCanvasPointToPlayable({ x: rawPt.x, y: rawPt.y, plane: other, sceneRect })
+          : rawPt;
+        const fUV = other.canvasToUV(clampedOther.x, clampedOther.y);
+        return {
+          x: clampedOther.x,
+          y: clampedOther.y,
+          planeId: other.id,
+          u: fUV.u,
+          v: fUV.v,
+          depth: other.getNormalizedDepthAtCanvas(clampedOther.x, clampedOther.y),
+          floorElevation: other.getFloorElevationAtUV(fUV.u, fUV.v),
+          autoSnapElevation: Boolean(other.data.autoSnapElevation)
+        };
       }
     }
   }
 
-  if (clampToPlane) {
-    nextU = Math.min(0.99, Math.max(0.01, nextU));
-    nextV = Math.min(CAMERA_MAX_V, Math.max(HORIZON_MIN_V, nextV));
-  } else {
-    // still never cross horizon singularity or scale explodes
-    nextV = Math.max(HORIZON_MIN_V, nextV);
-  }
+  const finalPt = clampToPlane
+    ? clampCanvasPointToPlayable({ x: rawPt.x, y: rawPt.y, plane, sceneRect })
+    : plane.clampScreenPointToHorizon(rawPt.x, rawPt.y, plane.horizonMarginPx);
 
-  const dest = plane.uvToCanvas(nextU, nextV);
-  if (!dest.valid) return null;
+  const finalUV = plane.canvasToUV(finalPt.x, finalPt.y);
+  if (!finalUV.valid) return null;
 
   return {
-    x: dest.x,
-    y: dest.y,
+    x: finalPt.x,
+    y: finalPt.y,
     planeId: plane.id,
-    u: nextU,
-    v: nextV,
-    depth: plane.getNormalizedDepth(nextU, nextV),
-    floorElevation: plane.getFloorElevationAtUV(nextU, nextV),
+    u: finalUV.u,
+    v: finalUV.v,
+    depth: plane.getNormalizedDepthAtCanvas(finalPt.x, finalPt.y),
+    floorElevation: plane.getFloorElevationAtUV(finalUV.u, finalUV.v),
     autoSnapElevation: Boolean(plane.data.autoSnapElevation)
   };
 }
 
-// clamp sky drops onto the far horizon edge & optionally snap to perspective squares
 export function snapCanvasPointToPlane({
   canvasX,
   canvasY,
@@ -93,59 +177,73 @@ export function snapCanvasPointToPlane({
   compiledPlanes,
   preferredPlaneId = null,
   snapGrid = false,
-  clampHorizon = true
+  clampHorizon = true,
+  sceneRect = null
 }) {
   if (!compiledPlanes?.length) return null;
-  const match = resolveTokenPlane(canvasX, canvasY, elevation, compiledPlanes, preferredPlaneId);
+  const prefPlane = preferredPlaneId ? compiledPlanes.find((p) => p.id === preferredPlaneId) : null;
+  const skyOnPreferred = prefPlane?.valid && clampHorizon && !prefPlane.isBelowHorizon(canvasX, canvasY, prefPlane.horizonMarginPx);
+  const match = skyOnPreferred ? null : resolveTokenPlane(canvasX, canvasY, elevation, compiledPlanes, preferredPlaneId);
+  const plane = match?.plane ?? prefPlane ?? compiledPlanes[0];
+  if (!plane?.valid) return null;
 
-  // null match = user dragged past the vanishing line into the sky lmao -> pin onto far horizon edge
-  if (!match?.plane?.valid) {
-    if (!clampHorizon) return null;
-    const plane = (preferredPlaneId ? compiledPlanes.find((p) => p.id === preferredPlaneId) : null) ?? compiledPlanes[0];
-    if (!plane?.valid) return null;
-    const [tl, tr] = plane.corners;
-    const ex = tr.x - tl.x;
-    const ey = tr.y - tl.y;
-    const len2 = Math.max(1, ex * ex + ey * ey);
-    let u = Math.min(0.99, Math.max(0.01, ((canvasX - tl.x) * ex + (canvasY - tl.y) * ey) / len2));
-    let v = HORIZON_MIN_V;
-    if (snapGrid) {
-      const worldW = Math.max(1, Number(plane.data.worldWidth) || 10);
-      const worldH = Math.max(1, Number(plane.data.worldHeight) || 12);
-      u = (Math.floor(u * worldW) + 0.5) / worldW;
-      v = Math.max(HORIZON_MIN_V, (Math.floor(v * worldH) + 0.5) / worldH);
-    }
-    const dest = plane.uvToCanvas(u, v);
-    return dest.valid ? { x: dest.x, y: dest.y, u, v, planeId: plane.id } : null;
-  }
-
-  const plane = match.plane;
-  const worldW = Math.max(1, Number(plane.data.worldWidth) || 10);
-  const worldH = Math.max(1, Number(plane.data.worldHeight) || 12);
-
-  let u = match.u;
-  let v = match.v;
+  let cx = canvasX;
+  let cy = canvasY;
   let changed = false;
 
-  if (clampHorizon && v < HORIZON_MIN_V) {
-    u = Math.min(0.99, Math.max(0.01, u));
-    v = HORIZON_MIN_V;
-    changed = true;
+  if (clampHorizon) {
+    const h = plane.clampScreenPointToHorizon(cx, cy, plane.horizonMarginPx);
+    if (h.clamped) {
+      cx = h.x;
+      cy = h.y;
+      changed = true;
+    }
   }
 
-  if (snapGrid && u >= -0.05 && u <= 1.05 && v >= 0 && v <= 1.05) {
-    const cu = Math.min(0.99, Math.max(0.01, u));
-    const cv = Math.min(CAMERA_MAX_V, Math.max(HORIZON_MIN_V, v));
-    u = (Math.floor(cu * worldW) + 0.5) / worldW;
-    v = Math.max(HORIZON_MIN_V, (Math.floor(cv * worldH) + 0.5) / worldH);
-    changed = true;
+  if (Array.isArray(plane.data.walkablePolygon) && plane.data.walkablePolygon.length >= 3 && clampHorizon) {
+    if (!isPointInPolygon(cx, cy, plane.data.walkablePolygon)) {
+      const snapped = closestPointOnPolygon(cx, cy, plane.data.walkablePolygon);
+      cx = snapped.x;
+      cy = snapped.y;
+      const reH = plane.clampScreenPointToHorizon(cx, cy, plane.horizonMarginPx);
+      cx = reH.x;
+      cy = reH.y;
+      changed = true;
+    }
+  } else if (!plane.unbounded && clampHorizon) {
+    const uvCheck = plane.canvasToUV(cx, cy);
+    if (uvCheck.valid && !uvCheck.inside) {
+      const clampedPt = clampCanvasPointToPlayable({ x: cx, y: cy, plane, sceneRect });
+      if (clampedPt.clamped) {
+        cx = clampedPt.x;
+        cy = clampedPt.y;
+        changed = true;
+      }
+    }
+  }
+
+  const uv = plane.canvasToUV(cx, cy);
+  if (!uv.valid) return null;
+  let u = uv.u;
+  let v = uv.v;
+
+  if (snapGrid) {
+    const worldW = Math.max(1, Number(plane.data.worldWidth) || 8);
+    const worldH = Math.max(1, Number(plane.data.worldHeight) || 8);
+    const su = (Math.floor(u * worldW) + 0.5) / worldW;
+    const sv = (Math.floor(v * worldH) + 0.5) / worldH;
+    const sPt = plane.uvToCanvas(su, sv);
+    if (sPt.valid && (!clampHorizon || plane.isBelowHorizon(sPt.x, sPt.y, plane.horizonMarginPx))) {
+      cx = sPt.x;
+      cy = sPt.y;
+      u = su;
+      v = sv;
+      changed = true;
+    }
   }
 
   if (!changed) return null;
-
-  const dest = plane.uvToCanvas(u, v);
-  if (!dest.valid) return null;
-  return { x: dest.x, y: dest.y, u, v, planeId: plane.id };
+  return { x: cx, y: cy, u, v, planeId: plane.id };
 }
 
 export class PlaneNavigationController {
@@ -158,7 +256,6 @@ export class PlaneNavigationController {
 
   attach() {
     if (this._attached || typeof window === "undefined") return;
-    // capture: true so perspective WASD intercepts BEFORE foundry's flat 2d grid step
     window.addEventListener("keydown", this._onKeyDown, { capture: true });
     this._attached = true;
   }
@@ -205,6 +302,7 @@ export class PlaneNavigationController {
     this._moving = true;
 
     try {
+      const sceneRect = getSceneRect();
       const updates = [];
       for (const token of controlled) {
         if (!token.isOwner) continue;
@@ -225,7 +323,8 @@ export class PlaneNavigationController {
           dvSquares: dv,
           compiledPlanes: stage.planes,
           preferredPlaneId: cutout?.lastPlaneId,
-          clampToPlane: stage.config.navigation?.clampToPlane !== false
+          clampToPlane: stage.config.navigation?.clampToPlane !== false,
+          sceneRect
         });
         if (!res) continue;
 
@@ -248,7 +347,6 @@ export class PlaneNavigationController {
     }
   }
 
-  // yeet token straight to target depth (0=near, 1=horizon) or u (0..1)
   async setTokenDepth(token, { depth = null, u = null, elevation = null, planeId = null } = {}) {
     const stage = this.controller.stageRenderer;
     if (!token?.isOwner || !stage?.planes?.length) return false;
@@ -261,22 +359,43 @@ export class PlaneNavigationController {
     const plane = (planeId ? stage.planesById.get(planeId) : null) ?? match?.plane ?? stage.planes[0];
     if (!plane?.valid) return false;
 
-    const targetU = u !== null ? Math.min(0.99, Math.max(0.01, Number(u))) : Math.min(0.99, Math.max(0.01, match?.u ?? 0.5));
-    const targetV = depth !== null
-      ? Math.min(CAMERA_MAX_V, Math.max(HORIZON_MIN_V, 1 - Number(depth)))
-      : Math.min(CAMERA_MAX_V, Math.max(HORIZON_MIN_V, match?.v ?? 0.5));
+    let dest = { x: cx, y: cy };
+    const sceneRect = getSceneRect();
 
-    const pt = plane.uvToCanvas(targetU, targetV);
-    if (!pt.valid) return false;
+    if (depth !== null && plane.vanishingLine.finite) {
+      const clampedDepth = Math.min(0.99, Math.max(0, Number(depth)));
+      const targetS = plane.horizonMarginPx + (1 - clampedDepth) * Math.max(20, plane._nearHorizonDist - plane.horizonMarginPx);
+      const curS = Math.max(plane.horizonMarginPx * 0.25, plane.signedDistanceToHorizon(cx, cy));
+      const vl = plane.vanishingLine;
+      if (plane.depthVanishingPoint?.finite) {
+        const vp = plane.depthVanishingPoint;
+        const scaleRay = targetS / curS;
+        dest = {
+          x: vp.x + (cx - vp.x) * scaleRay,
+          y: vp.y + (cy - vp.y) * scaleRay
+        };
+      } else {
+        const delta = targetS - curS;
+        dest = { x: cx + vl.nx * delta, y: cy + vl.ny * delta };
+      }
+    } else {
+      const targetU = u !== null ? Number(u) : (match?.u ?? 0.5);
+      const targetV = depth !== null ? Math.min(BOUNDED_MAX_V, Math.max(BOUNDED_MIN_V, 1 - Number(depth))) : (match?.v ?? 0.5);
+      const pt = plane.uvToCanvas(targetU, targetV);
+      if (!pt.valid) return false;
+      dest = pt;
+    }
 
+    const clamped = clampCanvasPointToPlayable({ x: dest.x, y: dest.y, plane, sceneRect });
+    const uv = plane.canvasToUV(clamped.x, clamped.y);
     const patch = {
-      x: Math.round(pt.x - (token.w || 100) * 0.5),
-      y: Math.round(pt.y - (token.h || 100) * 0.5)
+      x: Math.round(clamped.x - (token.w || 100) * 0.5),
+      y: Math.round(clamped.y - (token.h || 100) * 0.5)
     };
     if (elevation !== null) {
       patch.elevation = Number(elevation);
-    } else if (plane.data.autoSnapElevation && Math.abs((plane.data.slopeEndElevation ?? 0) - (plane.data.baseElevation ?? 0)) > 0.01) {
-      patch.elevation = Math.round(plane.getFloorElevationAtUV(targetU, targetV) * 10) / 10;
+    } else if (uv.valid && plane.data.autoSnapElevation && Math.abs((plane.data.slopeEndElevation ?? 0) - (plane.data.baseElevation ?? 0)) > 0.01) {
+      patch.elevation = Math.round(plane.getFloorElevationAtUV(uv.u, uv.v) * 10) / 10;
     }
 
     await token.document.update(patch, { stagecraftNav: true });

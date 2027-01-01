@@ -6,6 +6,8 @@ export const DEFAULT_UPLOAD_FOLDER = "stagecraft-25d-uploads";
 export const EDITOR_MODES = Object.freeze({
   NONE: "none",
   PLANE: "plane",
+  PLANE_PICK: "plane-pick",
+  WALKABLE_TRACE: "walkable-trace",
   MASK_POLYGON: "mask-polygon",
   MASK_EDIT: "mask-edit",
   LIGHT: "light"

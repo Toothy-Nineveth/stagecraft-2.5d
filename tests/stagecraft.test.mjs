@@ -1,4 +1,4 @@
-// node --test tests/stagecraft.test.mjs — breaks if we regress anything rahhhh
+// node --test tests/stagecraft.test.mjs — breaks if we regress anything
 // i aint reading allat
 
 import test from "node:test";
@@ -12,7 +12,9 @@ import {
   computeUnitSquareToQuad,
   invertMatrix3,
   applyHomography,
-  isQuadConvex
+  isQuadConvex,
+  warpDepthV,
+  unwarpDepthV
 } from "../scripts/math/homography.mjs";
 
 import {
@@ -36,8 +38,31 @@ import {
 } from "../scripts/rendering/shaders.mjs";
 
 import { evaluateLightFlicker, rgbToHex } from "../scripts/rendering/ambient-sampler.mjs";
-import { computePerspectiveStep, snapCanvasPointToPlane } from "../scripts/tools/plane-navigation.mjs";
-import { createDefaultPlane, createDefaultSceneConfig } from "../scripts/core/scene-data.mjs";
+import { buildInfiniteGridSegments } from "../scripts/rendering/tactical-projector.mjs";
+import {
+  clampCanvasPointToPlayable,
+  computePerspectiveStep,
+  snapCanvasPointToPlane
+} from "../scripts/tools/plane-navigation.mjs";
+import {
+  applyMarkerTipDrag,
+  formatMarkerDistanceLabel,
+  getMarkerTipUV
+} from "../scripts/tools/marker-controller.mjs";
+import {
+  buildPlanePresetCorners,
+  computeCalibratedGridFromSpan,
+  extractPlaneShapeSliders,
+  applyPlaneShapePatch,
+  formatDistanceSpan
+} from "../scripts/ui/studio-app.mjs";
+import { computeMinimapWindowSize } from "../scripts/ui/minimap-app.mjs";
+import {
+  computeMapRatioGridSize,
+  createDefaultPlane,
+  createDefaultSceneConfig,
+  createDefaultTacticalMarker
+} from "../scripts/core/scene-data.mjs";
 import { REFLECTION_TYPES, FLICKER_TYPES } from "../scripts/core/constants.mjs";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
@@ -131,6 +156,112 @@ test("Perspective scale shrinks monotonically toward vanishing point and vanishi
   assert.ok(scaleFar > 0.3 && scaleFar < 0.65);
 });
 
+test("Depth curve (Far) round-trips exactly and Perspective Deform scales from flat (0) to dramatic (2.2)", () => {
+  for (const g of [0.35, 0.7, 1.0, 1.8, 2.8]) {
+    for (const v of [-0.2, 0.0, 0.15, 0.5, 0.85, 1.0, 1.2]) {
+      const back = unwarpDepthV(warpDepthV(v, g), g);
+      assert.ok(Math.abs(back - v) < 1e-6, `warp/unwarp mismatch at g=${g}, v=${v}: ${back}`);
+    }
+  }
+
+  const baseCorners = [
+    { x: 600, y: 400 },
+    { x: 1000, y: 400 },
+    { x: 1500, y: 900 },
+    { x: 100, y: 900 }
+  ];
+
+  const farPlane = new ProjectivePlane(createDefaultPlane({ x: 0, y: 0, width: 1600, height: 900 }, {
+    corners: baseCorners,
+    depthCurve: 2.5,
+    perspectiveDeform: 1.0
+  }), 100);
+  const normalPlane = new ProjectivePlane(createDefaultPlane({ x: 0, y: 0, width: 1600, height: 900 }, {
+    corners: baseCorners,
+    depthCurve: 1.0,
+    perspectiveDeform: 1.0
+  }), 100);
+
+  const ptFarMid = farPlane.uvToCanvas(0.5, 0.5);
+  const ptNormMid = normalPlane.uvToCanvas(0.5, 0.5);
+  assert.ok(ptFarMid.y < ptNormMid.y, "Higher depthCurve pulls midpoint closer to horizon");
+
+  const roundTrip = farPlane.canvasToUV(ptFarMid.x, ptFarMid.y);
+  assert.ok(Math.abs(roundTrip.u - 0.5) < 1e-5 && Math.abs(roundTrip.v - 0.5) < 1e-5);
+
+  const flatPlane = new ProjectivePlane(createDefaultPlane({ x: 0, y: 0, width: 1600, height: 900 }, {
+    corners: baseCorners,
+    perspectiveDeform: 0.0
+  }), 100);
+  const dramaticPlane = new ProjectivePlane(createDefaultPlane({ x: 0, y: 0, width: 1600, height: 900 }, {
+    corners: baseCorners,
+    perspectiveDeform: 2.2
+  }), 100);
+
+  assert.ok(Math.abs(flatPlane.getScaleAtUV(0.5, 0.9) - flatPlane.getScaleAtUV(0.5, 0.1)) < 1e-5);
+  const normRatio = normalPlane.getScaleAtUV(0.5, 0.9) / normalPlane.getScaleAtUV(0.5, 0.1);
+  const dramRatio = dramaticPlane.getScaleAtUV(0.5, 0.9) / dramaticPlane.getScaleAtUV(0.5, 0.1);
+  assert.ok(dramRatio > normRatio, "Higher perspectiveDeform increases near/far foreshortening");
+});
+
+test("Presets, shape sliders, map-ratio grid & minimap sizing, and interactive area marker helpers work accurately", () => {
+  const wideRect = { x: 0, y: 0, width: 1920, height: 1080 };
+  const tallRect = { x: 0, y: 0, width: 900, height: 1600 };
+
+  const wideGrid = computeMapRatioGridSize(wideRect, 16);
+  assert.equal(wideGrid.worldWidth, 16);
+  assert.equal(wideGrid.worldHeight, 9);
+
+  const tallGrid = computeMapRatioGridSize(tallRect, 16);
+  assert.equal(tallGrid.worldWidth, 9);
+  assert.equal(tallGrid.worldHeight, 16);
+
+  const wideWin = computeMinimapWindowSize(wideRect);
+  const tallWin = computeMinimapWindowSize(tallRect);
+  assert.ok(wideWin.width > wideWin.height, "Widescreen map gets landscape minimap window");
+  assert.ok(tallWin.height > tallWin.width, "Portrait map gets portrait minimap window");
+  assert.ok(Math.abs(wideWin.aspect - 16 / 9) < 0.01);
+
+  for (const preset of ["street", "horizon", "room", "iso"]) {
+    const corners = buildPlanePresetCorners(preset, wideRect);
+    assert.equal(isQuadConvex(corners), true, `Preset ${preset} must be convex`);
+  }
+
+  const base = buildPlanePresetCorners("horizon", wideRect);
+  const tilted = applyPlaneShapePatch(base, wideRect, { horizonPct: 35, pinchPct: 60, tiltDeg: -12 });
+  assert.equal(isQuadConvex(tilted), true);
+  const readBack = extractPlaneShapeSliders(tilted, wideRect);
+  assert.ok(Math.abs(readBack.horizonPct - 35) <= 1);
+  assert.ok(Math.abs(readBack.pinchPct - 60) <= 2);
+  assert.ok(Math.abs(readBack.tiltDeg - (-12)) <= 1);
+
+  const plane = new ProjectivePlane(createDefaultPlane(wideRect), 100);
+  const marker = createDefaultTacticalMarker({ shape: "cone", u: 0.5, v: 0.5, radiusSquares: 3, angleDeg: 0, coneAngleDeg: 53.13 });
+  const tip = getMarkerTipUV(marker, plane);
+  assert.ok(tip.u > 0.5 && Math.abs(tip.v - 0.5) < 1e-6);
+
+  applyMarkerTipDrag(marker, 0.5, 0.5 + 4 / plane.data.worldHeight, plane, true);
+  assert.equal(marker.radiusSquares, 4);
+  assert.equal(marker.angleDeg, 90);
+  assert.equal(formatMarkerDistanceLabel(marker, 5, "ft"), "20 ft · 53°");
+  assert.equal(formatMarkerDistanceLabel({ shape: "circle", radiusSquares: 4 }, 5, "ft"), "20 ft");
+  assert.equal(formatMarkerDistanceLabel({ shape: "rect", radiusSquares: 3 }, 5, "ft"), "15 × 15 ft");
+  assert.equal(formatMarkerDistanceLabel({ shape: "ray", radiusSquares: 6, widthSquares: 1 }, 5, "ft"), "30 × 5 ft");
+
+  const span40 = computeCalibratedGridFromSpan(40, 5, 8, 6);
+  assert.equal(span40.worldWidth, 8);
+  assert.equal(span40.worldHeight, 6);
+  const span80 = computeCalibratedGridFromSpan(80, 5, 8, 6);
+  assert.equal(span80.worldWidth, 16);
+  assert.equal(span80.worldHeight, 12);
+  assert.equal(formatDistanceSpan(span80.worldWidth, 5, "ft"), "80 ft");
+
+  const plane40 = new ProjectivePlane(createDefaultPlane(wideRect, { worldWidth: span40.worldWidth, worldHeight: span40.worldHeight }), 100);
+  const plane80 = new ProjectivePlane(createDefaultPlane(wideRect, { worldWidth: span80.worldWidth, worldHeight: span80.worldHeight }), 100);
+  const midPt = plane40.uvToCanvas(0.5, 0.5);
+  assert.ok(Math.abs(plane40.getScaleAtCanvas(midPt.x, midPt.y) / plane80.getScaleAtCanvas(midPt.x, midPt.y) - 2) < 1e-4);
+});
+
 // -----------------------------------------------------------------------------
 // 2. Multi-Plane Solver (Stacked Floors + Sloped Stairs) & Exact Depth Sorting
 // -----------------------------------------------------------------------------
@@ -145,6 +276,7 @@ test("Multi-plane solver resolves stacked balcony vs street and sloped stairs ac
   const balcony = createDefaultPlane({ x: 0, y: 0, width: 1600, height: 900 }, {
     id: "balcony",
     name: "Balcony",
+    unbounded: false,
     baseElevation: 15,
     slopeEndElevation: 15,
     corners: street.corners // Directly stacked above street
@@ -152,6 +284,7 @@ test("Multi-plane solver resolves stacked balcony vs street and sloped stairs ac
   const stairs = createDefaultPlane({ x: 0, y: 0, width: 1600, height: 900 }, {
     id: "stairs",
     name: "Stairs",
+    unbounded: false,
     baseElevation: 0,
     slopeEndElevation: 15,
     slopeAxis: "v",
@@ -194,6 +327,7 @@ test("Multi-plane solver resolves stacked balcony vs street and sloped stairs ac
   // stay put on current plane, switch to linked plane when crossing seam
   const seamA = createDefaultPlane({ x: 0, y: 0, width: 1600, height: 900 }, {
     id: "seam-a",
+    unbounded: false,
     baseElevation: 0,
     slopeEndElevation: 0,
     links: [{ targetPlaneId: "seam-linked" }],
@@ -201,10 +335,10 @@ test("Multi-plane solver resolves stacked balcony vs street and sloped stairs ac
   });
   const destCorners = [{ x: 450, y: 500 }, { x: 750, y: 500 }, { x: 750, y: 700 }, { x: 450, y: 700 }];
   const seamOther = createDefaultPlane({ x: 0, y: 0, width: 1600, height: 900 }, {
-    id: "seam-other", baseElevation: 0, slopeEndElevation: 0, corners: destCorners
+    id: "seam-other", unbounded: false, baseElevation: 0, slopeEndElevation: 0, corners: destCorners
   });
   const seamLinked = createDefaultPlane({ x: 0, y: 0, width: 1600, height: 900 }, {
-    id: "seam-linked", baseElevation: 0, slopeEndElevation: 0, corners: destCorners
+    id: "seam-linked", unbounded: false, baseElevation: 0, slopeEndElevation: 0, corners: destCorners
   });
   const linkedCompiled = compilePlanes({ planes: [seamA, seamOther, seamLinked] }, 100);
   // Stepping out of seam-a onto destination shared by seam-other and seam-linked -> chooses seam-linked!
@@ -363,68 +497,77 @@ test("GLSL ES 100 shaders have zero vertex/fragment uniform collisions, PixiJS v
 });
 
 test("Perspective navigation walks tokens smoothly toward tilted horizon, hands off across linked planes, and clamps sky drops", () => {
-  // dutch-angle ocean horizon (tilted plane like the user's scene!)
-  const ocean = createDefaultPlane({ x: 0, y: 0, width: 1600, height: 900 }, {
+  const rect = { x: 0, y: 0, width: 1600, height: 900 };
+  const ocean = createDefaultPlane(rect, {
     id: "ocean",
-    corners: [
-      { x: 260, y: 390 },
-      { x: 1380, y: 240 },
-      { x: 1580, y: 890 },
-      { x: 20, y: 890 }
-    ],
-    worldWidth: 10,
-    worldHeight: 12
+    corners: applyPlaneShapePatch(buildPlanePresetCorners("street", rect), rect, { tiltDeg: -10 }),
+    worldWidth: 6,
+    worldHeight: 6,
+    unbounded: true,
+    horizonMarginPx: 28
   });
-  const pier = createDefaultPlane({ x: 0, y: 0, width: 1600, height: 900 }, {
+  const pier = createDefaultPlane(rect, {
     id: "pier",
+    unbounded: false,
     corners: [
-      { x: 1380, y: 240 },
-      { x: 1580, y: 220 },
-      { x: 1740, y: 890 },
-      { x: 1580, y: 890 }
+      { x: 1260, y: 420 },
+      { x: 1520, y: 390 },
+      { x: 1560, y: 820 },
+      { x: 1260, y: 840 }
     ],
     worldWidth: 4,
-    worldHeight: 12
+    worldHeight: 6
   });
   ocean.links = [{ targetPlaneId: "pier" }];
   const compiled = compilePlanes({ planes: [ocean, pier] }, 100);
 
-  // start near foreground and march 15 steps toward the horizon (dv = -1)
   let pt = compiled[0].uvToCanvas(0.5, 0.85);
-  let prevScale = compiled[0].getScaleAtUV(0.5, 0.85);
+  let prevScale = compiled[0].getScaleAtCanvas(pt.x, pt.y);
   let lastDepth = 0;
-  for (let i = 0; i < 15; i++) {
+  for (let i = 0; i < 24; i++) {
     const step = computePerspectiveStep({
       canvasX: pt.x,
       canvasY: pt.y,
       dvSquares: -1,
       compiledPlanes: compiled,
       preferredPlaneId: "ocean",
-      clampToPlane: true
+      clampToPlane: true,
+      sceneRect: rect
     });
     assert.ok(step, `Step ${i} returned valid destination`);
-    const nextScale = compiled[0].getScaleAtUV(step.u, step.v);
-    assert.ok(nextScale <= prevScale + 1e-6, "Walking toward horizon shrinks or holds scale");
-    assert.ok(step.v >= 0.02 - 1e-6, "Never crosses past horizon clamp");
+    const nextScale = compiled[0].getScaleAtCanvas(step.x, step.y);
+    assert.ok(nextScale <= prevScale + 1e-5, "Walking toward horizon shrinks or holds scale");
+    assert.ok(compiled[0].signedDistanceToHorizon(step.x, step.y) >= 27.5, "Never crosses past tilted horizon clip margin");
     pt = { x: step.x, y: step.y };
     prevScale = nextScale;
     lastDepth = step.depth;
   }
-  assert.ok(lastDepth >= 0.97, `Expected token to reach horizon (~0.98), got ${lastDepth}`);
+  assert.ok(lastDepth > 0.70, `Expected 24 perspective steps to advance deeply toward horizon, got ${lastDepth}`);
 
-  // drop token way up in the sky (past vanishing line) -> clamps cleanly onto far horizon edge
+  const farStep = computePerspectiveStep({
+    canvasX: pt.x,
+    canvasY: pt.y,
+    dvSquares: -5000,
+    compiledPlanes: compiled,
+    preferredPlaneId: "ocean",
+    clampToPlane: true,
+    sceneRect: rect
+  });
+  assert.ok(farStep && farStep.depth >= 0.98, `Expected huge step to clamp smoothly at tilted far-clip margin, got ${farStep?.depth}`);
+  assert.ok(compiled[0].signedDistanceToHorizon(farStep.x, farStep.y) >= 27.5);
+
   const skyDrop = snapCanvasPointToPlane({
     canvasX: 800,
     canvasY: 20,
     compiledPlanes: compiled,
     preferredPlaneId: "ocean",
     clampHorizon: true,
-    snapGrid: false
+    snapGrid: false,
+    sceneRect: rect
   });
-  assert.ok(skyDrop, "Sky drop must clamp back onto horizon edge instead of disappearing");
-  assert.ok(skyDrop.v >= 0.019 && skyDrop.v <= 0.03, `Expected clamped horizon v ~0.02, got ${skyDrop.v}`);
+  assert.ok(skyDrop, "Sky drop must clamp back onto tilted far-clip line");
+  assert.ok(Math.abs(compiled[0].signedDistanceToHorizon(skyDrop.x, skyDrop.y) - 28) < 0.5);
 
-  // snap onto perspective grid square center
   const midPt = compiled[0].uvToCanvas(0.32, 0.61);
   const snapped = snapCanvasPointToPlane({
     canvasX: midPt.x,
@@ -432,10 +575,94 @@ test("Perspective navigation walks tokens smoothly toward tilted horizon, hands 
     compiledPlanes: compiled,
     preferredPlaneId: "ocean",
     snapGrid: true,
-    clampHorizon: true
+    clampHorizon: true,
+    sceneRect: rect
   });
   assert.ok(snapped, "Grid snap returns valid point");
-  assert.ok(Math.abs(snapped.u - 0.35) < 1e-5, `Expected u snapped to 0.35, got ${snapped.u}`);
+  const expectedU = (Math.floor(0.32 * 6) + 0.5) / 6;
+  assert.ok(Math.abs(snapped.u - expectedU) < 1e-4);
+});
+
+test("Dutch-angle roll keeps scale and Z-sort strictly constant parallel to tilted horizon, projects infinite grid, and enforces separate walkable polygon", () => {
+  const rect = { x: 0, y: 0, width: 1600, height: 900 };
+  const baseCorners = buildPlanePresetCorners("street", rect);
+  const rolledCorners = applyPlaneShapePatch(baseCorners, rect, { tiltDeg: 15 });
+  const planeData = createDefaultPlane(rect, {
+    id: "dutch-street",
+    corners: rolledCorners,
+    worldWidth: 4,
+    worldHeight: 4,
+    unbounded: true,
+    horizonMarginPx: 32
+  });
+  const plane = new ProjectivePlane(planeData, 100);
+
+  assert.equal(plane.valid, true);
+  assert.equal(plane.vanishingLine.finite, true);
+  assert.ok(Math.abs(plane.vanishingLine.rollDeg - 15) < 0.75, `Expected ~15deg roll, got ${plane.vanishingLine.rollDeg}`);
+
+  const center = plane.uvToCanvas(0.5, 0.5);
+  const { tx, ty } = plane.getHorizonDirection();
+  const baseScale = plane.getScaleAtCanvas(center.x, center.y);
+  const baseSort = plane.getProjectiveSortKey(center.x, center.y);
+
+  for (const offset of [-600, -250, 0, 250, 600]) {
+    const px = center.x + tx * offset;
+    const py = center.y + ty * offset;
+    assert.ok(Math.abs(plane.getScaleAtCanvas(px, py) - baseScale) < 1e-5, "Scale must stay identical parallel to tilted horizon");
+    assert.ok(Math.abs(plane.getProjectiveSortKey(px, py) - baseSort) < 1e-5, "Z-sort depth must stay identical parallel to tilted horizon");
+  }
+
+  const closerX = center.x + plane.vanishingLine.nx * 80;
+  const closerY = center.y + plane.vanishingLine.ny * 80;
+  assert.ok(plane.getScaleAtCanvas(closerX, closerY) > baseScale);
+  assert.ok(plane.getProjectiveSortKey(closerX, closerY) > baseSort);
+
+  const gridSegs = buildInfiniteGridSegments(plane, rect, 64);
+  assert.ok(gridSegs.length > 16, "Infinite grid must populate full viewport");
+  let minX = Infinity, maxX = -Infinity;
+  for (const [a, b] of gridSegs) {
+    if (a.x < minX) minX = a.x;
+    if (b.x < minX) minX = b.x;
+    if (a.x > maxX) maxX = a.x;
+    if (b.x > maxX) maxX = b.x;
+    assert.ok(plane.signedDistanceToHorizon(a.x, a.y) >= 31.5, "No grid point crosses horizon clip margin");
+    assert.ok(plane.signedDistanceToHorizon(b.x, b.y) >= 31.5, "No grid point crosses horizon clip margin");
+  }
+  assert.ok(minX < 80 && maxX > 1520, `Infinite grid must reach both viewport edges (${minX}..${maxX})`);
+
+  const compiled = [plane];
+  let walkX = center.x;
+  let walkY = center.y;
+  for (let i = 0; i < 8; i++) {
+    const res = computePerspectiveStep({
+      canvasX: walkX,
+      canvasY: walkY,
+      duSquares: -1,
+      compiledPlanes: compiled,
+      preferredPlaneId: plane.id,
+      clampToPlane: true,
+      sceneRect: rect
+    });
+    assert.ok(res);
+    walkX = res.x;
+    walkY = res.y;
+  }
+  const walkedUV = plane.canvasToUV(walkX, walkY);
+  assert.ok(walkedUV.u < -0.5, `Unbounded plane must allow walking far past calibration quad left edge (u=${walkedUV.u})`);
+
+  const walkPolyPlane = new ProjectivePlane({
+    ...planeData,
+    walkablePolygon: [
+      { x: 500, y: 550 },
+      { x: 1100, y: 550 },
+      { x: 1100, y: 850 },
+      { x: 500, y: 850 }
+    ]
+  }, 100);
+  const outsideClamp = clampCanvasPointToPlayable({ x: 100, y: 700, plane: walkPolyPlane, sceneRect: rect });
+  assert.equal(outsideClamp.clamped, true);
+  assert.ok(Math.abs(outsideClamp.x - 500) < 1 && Math.abs(outsideClamp.y - 700) < 1);
 });
 
 test("module.json, lang/en.json, and Handlebars templates are valid and Foundry v13+ compliant", () => {

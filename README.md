@@ -15,6 +15,11 @@ A photo projection and paper-cutout engine for Foundry VTT v13+. Project perspec
 
 ## Installation
 
+Install like any other Foundry module, then enable **Stagecraft 2.5D** in your world's **Manage Modules** dialog.
+
+<details>
+<summary>Manual / Symlink Installation</summary>
+
 Copy or symlink the `stagecraft-25d` folder into your Foundry VTT `Data/modules/` directory:
 
 ```powershell
@@ -22,7 +27,7 @@ Copy or symlink the `stagecraft-25d` folder into your Foundry VTT `Data/modules/
 New-Item -ItemType SymbolicLink -Path "$env:LOCALAPPDATA\FoundryVTT\Data\modules\stagecraft-25d" -Target "C:\path\to\stagecraft-25d"
 ```
 
-Enable Stagecraft 2.5D in your world's Manage Modules dialog.
+</details>
 
 ## Macro API
 

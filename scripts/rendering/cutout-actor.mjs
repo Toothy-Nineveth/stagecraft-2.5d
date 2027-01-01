@@ -441,8 +441,12 @@ export class CutoutActor {
 
     const slideDrop = flags.fadeAnimation === "slide" ? (1 - this.fadeAlpha) * 28 * scale : 0;
     const totalLiftPx = planeResult.liftPixels + hopY + floatY + slideDrop;
-    const standeeX = groundX;
-    const standeeY = groundY - totalLiftPx;
+    const vl = planeResult.plane.vanishingLine;
+    const rollRad = vl?.finite ? vl.rollRad : 0;
+    const upX = vl?.finite ? -vl.nx : 0;
+    const upY = vl?.finite ? -vl.ny : -1;
+    const standeeX = groundX + upX * totalLiftPx;
+    const standeeY = groundY + upY * totalLiftPx;
 
     this._updateCutoutShader(dtSec, timeSec, sceneConfig, flags, planeResult, groundX, groundY);
 
@@ -456,7 +460,7 @@ export class CutoutActor {
       this.sprite.anchor.set(0.5, footAnchorY);
       this.sprite.position.set(standeeX, standeeY);
       this.sprite.scale.set(scaleX * mirrorSign * flipScaleX * squashX, scaleY * squashY);
-      this.sprite.rotation = this.wobbleAngle + hopTilt;
+      this.sprite.rotation = rollRad + this.wobbleAngle + hopTilt;
       this.sprite.alpha = this._filterMask & 1 ? 1.0 : this.fadeAlpha;
     } else {
       const mesh = this._ensureProneMesh();
@@ -474,14 +478,16 @@ export class CutoutActor {
         displayH,
         mirrorSign,
         proneT: this._easeOutBounceSubtle(this.proneProgress),
-        liftPx: totalLiftPx
+        liftPx: totalLiftPx,
+        upX,
+        upY
       });
     }
 
-    this._updateElevationPlumb(groundX, groundY, standeeY, planeResult.elevationAboveFloor, scale);
+    this._updateElevationPlumb(groundX, groundY, standeeX, standeeY, planeResult.elevationAboveFloor, scale);
     this._updateSelectionRing(planeResult);
     this._updateDirectionalShadow(sceneConfig, flags, planeResult, displayW, displayH, floatY + hopY, mirrorSign);
-    this._updateReflection(timeSec, planeResult, flags, groundX, groundY, scaleX, scaleY, mirrorSign, flipScaleX, totalLiftPx);
+    this._updateReflection(timeSec, planeResult, flags, groundX, groundY, scaleX, scaleY, mirrorSign, flipScaleX, totalLiftPx, rollRad, upX, upY);
     this._updateTokenHitArea(displayW, displayH, totalLiftPx);
   }
 
@@ -531,8 +537,7 @@ export class CutoutActor {
     return 1 - Math.sin(((t - 0.82) / 0.18) * Math.PI) * 0.06;
   }
 
-  // hinge cardboard dude straight down onto the homography floor
-  _updatePronePerspectiveMesh({ mesh, plane, u, v, standeeX, standeeY, displayW, displayH, mirrorSign, proneT, liftPx }) {
+  _updatePronePerspectiveMesh({ mesh, plane, u, v, standeeX, standeeY, displayW, displayH, mirrorSign, proneT, liftPx, upX = 0, upY = -1 }) {
     const posBuf = mesh.geometry.getBuffer("aVertexPosition");
     const uvBuf = mesh.geometry.getBuffer("aTextureCoord");
     if (!posBuf || !uvBuf) return;
@@ -548,6 +553,8 @@ export class CutoutActor {
     const fallAngle = this.proneDirection >= 0 ? -0.35 : -Math.PI + 0.35;
     const dirX = Math.cos(fallAngle), dirY = Math.sin(fallAngle);
     const perpX = -dirY, perpY = dirX;
+    const rightX = -upY;
+    const rightY = upX;
 
     let idx = 0;
     for (let row = 0; row < MESH_SEGMENTS; row++) {
@@ -556,17 +563,18 @@ export class CutoutActor {
       for (let col = 0; col < MESH_SEGMENTS; col++) {
         const tx = col / (MESH_SEGMENTS - 1);
         const cx = tx - 0.5;
-        const sx = standeeX + cx * displayW;
-        const sy = standeeY - heightFrac * displayH;
+        const sx = standeeX + rightX * cx * displayW + upX * heightFrac * displayH;
+        const sy = standeeY + rightY * cx * displayW + upY * heightFrac * displayH;
 
         const flatU = u + (dirX * heightFrac * hSq + perpX * cx * wSq) / worldW;
         const flatV = v + (dirY * heightFrac * hSq + perpY * cx * wSq) / worldH;
         const proj = plane.uvToCanvas(flatU, flatV);
-        const fx = proj.valid ? proj.x : sx;
-        const fy = proj.valid ? (proj.y - liftPx) : sy;
+        const fx = proj.valid ? (proj.x + upX * liftPx) : sx;
+        const fy = proj.valid ? (proj.y + upY * liftPx) : sy;
 
-        verts[idx] = sx + (fx - sx) * proneT;
-        verts[idx + 1] = sy + (fy - sy) * proneT - Math.sin(proneT * Math.PI) * heightFrac * displayH * 0.12;
+        const arc = Math.sin(proneT * Math.PI) * heightFrac * displayH * 0.12;
+        verts[idx] = sx + (fx - sx) * proneT + upX * arc;
+        verts[idx + 1] = sy + (fy - sy) * proneT + upY * arc;
         uvs[idx] = mirrorSign < 0 ? (1 - tx) : tx;
         uvs[idx + 1] = ty;
         idx += 2;
@@ -652,19 +660,23 @@ export class CutoutActor {
     u.uFadeAlpha = this.fadeAlpha;
   }
 
-  _updateElevationPlumb(groundX, groundY, standeeY, elevationAboveFloor, scale) {
+  _updateElevationPlumb(groundX, groundY, standeeX, standeeY, elevationAboveFloor, scale) {
     const g = this.elevationPlumbGfx;
-    if (elevationAboveFloor <= 0.5 || (groundY - standeeY) < 14 || this.fadeAlpha <= 0.05) {
+    const dist = Math.hypot(groundX - standeeX, groundY - standeeY);
+    if (elevationAboveFloor <= 0.5 || dist < 14 || this.fadeAlpha <= 0.05) {
       g.visible = false;
       return;
     }
     g.visible = true;
     g.clear();
     const dash = Math.max(4, 7 * scale);
+    const dx = (groundX - standeeX) / dist;
+    const dy = (groundY - standeeY) / dist;
     g.lineStyle(Math.max(1.2, 1.8 * scale), 0x7dd3fc, 0.55 * this.fadeAlpha);
-    for (let y = standeeY + 4; y < groundY - 4; y += dash * 2) {
-      g.moveTo(groundX, y);
-      g.lineTo(groundX, Math.min(groundY - 4, y + dash));
+    for (let d = 4; d < dist - 4; d += dash * 2) {
+      const dEnd = Math.min(dist - 4, d + dash);
+      g.moveTo(standeeX + dx * d, standeeY + dy * d);
+      g.lineTo(standeeX + dx * dEnd, standeeY + dy * dEnd);
     }
     g.lineStyle(1.5, 0x38bdf8, 0.65 * this.fadeAlpha);
     g.drawEllipse(groundX, groundY, Math.max(6, 14 * scale), Math.max(3, 5 * scale));
@@ -741,7 +753,7 @@ export class CutoutActor {
     if (wantBlur && this.shadowBlurFilter) this.shadowBlurFilter.blur = shadow.blur;
   }
 
-  _updateReflection(timeSec, planeResult, flags, groundX, groundY, scaleX, scaleY, mirrorSign, flipScaleX, totalLiftPx) {
+  _updateReflection(timeSec, planeResult, flags, groundX, groundY, scaleX, scaleY, mirrorSign, flipScaleX, totalLiftPx, rollRad = 0, upX = 0, upY = -1) {
     const refl = planeResult.plane.data.reflection;
     const mode = reflectionTypeToMode(refl?.type);
 
@@ -759,10 +771,11 @@ export class CutoutActor {
     const reflSprite = this._ensureReflectionSprite();
     this.reflectionContainer.visible = true;
 
+    const drop = Math.min(80, totalLiftPx * 0.55);
     reflSprite.anchor.set(0.5, Math.min(1.0, Math.max(0.5, Number(flags.footOffsetY) || 0.96)));
-    reflSprite.position.set(groundX, groundY + Math.min(80, totalLiftPx * 0.55));
+    reflSprite.position.set(groundX - upX * drop, groundY - upY * drop);
     reflSprite.scale.set(scaleX * mirrorSign * flipScaleX, -scaleY * 0.82);
-    reflSprite.rotation = -this.wobbleAngle * 0.65;
+    reflSprite.rotation = rollRad - this.wobbleAngle * 0.65;
 
     if (this.reflectionFilter) {
       const u = this.reflectionFilter.uniforms;

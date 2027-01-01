@@ -8,6 +8,7 @@ import { StageRenderer } from "./rendering/stage-renderer.mjs";
 import { TacticalProjector } from "./rendering/tactical-projector.mjs";
 import { StageCanvasEditor } from "./tools/canvas-editor.mjs";
 import { StageDragDropHandler } from "./tools/drag-drop.mjs";
+import { MarkerInteractionController } from "./tools/marker-controller.mjs";
 import { PlaneNavigationController, snapCanvasPointToPlane } from "./tools/plane-navigation.mjs";
 import { registerTokenConfigHooks } from "./ui/token-config.mjs";
 import { registerSceneControlButtons } from "./ui/scene-controls.mjs";
@@ -28,9 +29,11 @@ class StagecraftController {
     this.canvasEditor = new StageCanvasEditor(this);
     this.dragDrop = new StageDragDropHandler(this);
     this.planeNav = new PlaneNavigationController(this);
+    this.markerController = new MarkerInteractionController(this);
 
     this.stageRenderer.tacticalProjector = this.tacticalProjector;
     this.stageRenderer.canvasEditor = this.canvasEditor;
+    this.tacticalProjector.markerController = this.markerController;
 
     this.studioApp = null;
     this.minimapApp = null;
@@ -132,6 +135,7 @@ Hooks.on("canvasReady", async () => {
     await controller.stageRenderer.mount();
     controller.dragDrop.attach();
     controller.planeNav.attach();
+    controller.markerController.attach();
     if (controller.studioApp?.rendered) controller.studioApp.render();
     if (controller.minimapApp?.rendered) controller.minimapApp.render();
   } catch (err) {
@@ -145,6 +149,7 @@ Hooks.on("canvasTearDown", () => {
     controller.canvasEditor.setMode(EDITOR_MODES.NONE, null, { silent: true });
     controller.dragDrop.detach();
     controller.planeNav.detach();
+    controller.markerController.detach();
     controller.stageRenderer.unmount();
   } catch (err) {
     console.error(`[${MODULE_ID}] canvasTearDown ate shit:`, err);

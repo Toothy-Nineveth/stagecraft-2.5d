@@ -7,14 +7,28 @@ import {
 } from "./constants.mjs";
 import { deepCloneSafe, mergeObjectSafe, randomIdSafe, getSceneRect } from "./foundry-compat.mjs";
 
+export function computeMapRatioGridSize(rect = null, maxAxis = 16) {
+  const w = Math.max(1, Number(rect?.width) || 1600);
+  const h = Math.max(1, Number(rect?.height) || 900);
+  const ratio = w / h;
+  if (ratio >= 1) {
+    const worldWidth = Math.max(4, Math.min(40, Math.round(maxAxis)));
+    const worldHeight = Math.max(4, Math.min(40, Math.round(worldWidth / ratio)));
+    return { worldWidth, worldHeight };
+  }
+  const worldHeight = Math.max(4, Math.min(40, Math.round(maxAxis)));
+  const worldWidth = Math.max(4, Math.min(40, Math.round(worldHeight * ratio)));
+  return { worldWidth, worldHeight };
+}
+
 export function createDefaultPlane(rect = null, overrides = {}) {
   const r = rect ?? { x: 0, y: 0, width: 1600, height: 900 };
-  // TL, TR (far horizon) -> BR, BL (near camera)
+  const ratioGrid = computeMapRatioGridSize(r, 16);
   const corners = [
-    { x: Math.round(r.x + r.width * 0.28), y: Math.round(r.y + r.height * 0.48) },
-    { x: Math.round(r.x + r.width * 0.72), y: Math.round(r.y + r.height * 0.48) },
-    { x: Math.round(r.x + r.width * 0.94), y: Math.round(r.y + r.height * 0.94) },
-    { x: Math.round(r.x + r.width * 0.06), y: Math.round(r.y + r.height * 0.94) }
+    { x: Math.round(r.x + r.width * 0.36), y: Math.round(r.y + r.height * 0.56) },
+    { x: Math.round(r.x + r.width * 0.64), y: Math.round(r.y + r.height * 0.56) },
+    { x: Math.round(r.x + r.width * 0.78), y: Math.round(r.y + r.height * 0.88) },
+    { x: Math.round(r.x + r.width * 0.22), y: Math.round(r.y + r.height * 0.88) }
   ];
 
   return mergeObjectSafe(
@@ -24,13 +38,18 @@ export function createDefaultPlane(rect = null, overrides = {}) {
       enabled: true,
       color: "#38bdf8",
       corners,
-      worldWidth: 10,
-      worldHeight: 12,
+      worldWidth: Math.max(4, Math.round(ratioGrid.worldWidth * 0.5)),
+      worldHeight: Math.max(4, Math.round(ratioGrid.worldHeight * 0.65)),
+      unbounded: true,
+      horizonMarginPx: 28,
+      walkablePolygon: [],
       baseElevation: 0,
       slopeEndElevation: 0,
       slopeAxis: "v",
       autoSnapElevation: true,
       referenceScale: 1.0,
+      depthCurve: 1.0,
+      perspectiveDeform: 1.0,
       minScale: 0.14,
       maxScale: 3.5,
       pixelsPerElevation: 16,
@@ -59,6 +78,7 @@ export function createDefaultOcclusionMask(overrides = {}) {
       enabled: true,
       mode: "polygon",
       planeId: "",
+      depthX: null,
       depthY: 600,
       depthV: 0.6,
       elevationTop: 12,
@@ -112,7 +132,8 @@ export function createDefaultTacticalMarker(overrides = {}) {
       coneAngleDeg: 53.13,
       color: "#f97316",
       fillAlpha: 0.28,
-      lineAlpha: 0.9
+      lineAlpha: 0.9,
+      showLabel: true
     },
     overrides,
     { inplace: false }
