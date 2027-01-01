@@ -28,20 +28,3 @@ New-Item -ItemType SymbolicLink -Path "$env:LOCALAPPDATA\FoundryVTT\Data\modules
 ```
 
 </details>
-
-## Macro API
-
-```js
-const sc = game.modules.get("stagecraft-25d").api;
-
-sc.openStudio();                                       // Open the 2.5D Studio panel
-sc.openMinimap();                                      // Open the orthographic minimap
-sc.triggerHitWobble(canvas.tokens.controlled[0], 1.2); // Trigger hit wobble
-sc.triggerFade(canvas.tokens.controlled[0], 0);        // Fade cutout out
-```
-
-## Testing
-
-```powershell
-node --test tests/stagecraft.test.mjs
-```
