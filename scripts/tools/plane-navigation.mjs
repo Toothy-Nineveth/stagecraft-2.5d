@@ -1,13 +1,29 @@
-import { getSceneRect } from "../core/foundry-compat.mjs";
+import { getSceneRect, isTypingTarget } from "../core/foundry-compat.mjs";
 import { closestPointOnPolygon, isPointInPolygon, resolveTokenPlane } from "../math/plane-solver.mjs";
 
 const BOUNDED_MIN_V = 0.02;
 const BOUNDED_MAX_V = 0.99;
 
-function isTypingTarget(el) {
-  if (!el) return false;
-  const tag = el.tagName?.toUpperCase();
-  return tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT" || Boolean(el.isContentEditable);
+export function computeDirectionalAnimationSpeed({
+  dx = 0,
+  dy = 0,
+  plane = null,
+  moveSpeedX = 1.0,
+  moveSpeedY = 1.0,
+  baseSpeed = 6
+}) {
+  const sx = Math.min(2.5, Math.max(0.1, Number(moveSpeedX) || 1.0));
+  const sy = Math.min(2.5, Math.max(0.1, Number(moveSpeedY) || 1.0));
+  const dist2 = dx * dx + dy * dy;
+  if (dist2 < 1e-4) return Math.max(0.4, Math.min(20, Number((baseSpeed * ((sx + sy) * 0.5)).toFixed(2))));
+
+  const dir = plane?.getHorizonDirection?.() ?? { tx: 1, ty: 0 };
+  const cH = dx * dir.tx + dy * dir.ty;
+  const cV = dx * -dir.ty + dy * dir.tx;
+  const wH = (cH * cH) / dist2;
+  const wV = (cV * cV) / dist2;
+  const mult = wH * sx + wV * sy;
+  return Math.max(0.4, Math.min(20, Number((baseSpeed * mult).toFixed(2))));
 }
 
 export function clampCanvasPointToPlayable({ x, y, plane, sceneRect = null }) {
@@ -105,6 +121,7 @@ export function computePerspectiveStep({
   let rawPt = plane.uvToCanvas(nextU, nextV);
   const crossedHorizon = !rawPt.valid || (plane.vanishingLine.finite && !plane.isBelowHorizon(rawPt.x, rawPt.y, plane.horizonMarginPx));
 
+  // Intersect the perspective movement ray directly with the tilted far-clip line to prevent horizon blowup.
   if (crossedHorizon) {
     const s0 = plane.signedDistanceToHorizon(canvasX, canvasY);
     const probe = plane.uvToCanvas(match.u + (nextU - match.u) * 0.01, match.v + (nextV - match.v) * 0.01);
@@ -303,7 +320,17 @@ export class PlaneNavigationController {
 
     try {
       const sceneRect = getSceneRect();
+      const nav = stage.config.navigation ?? {};
+      const speedX = Math.min(2.5, Math.max(0.1, Number(nav.moveSpeedX) || 1.0));
+      const speedY = Math.min(2.5, Math.max(0.1, Number(nav.moveSpeedY) || 1.0));
+      const scaledDu = du * speedX;
+      const scaledDv = dv * speedY;
       const updates = [];
+      let totalDx = 0;
+      let totalDy = 0;
+      let moveCount = 0;
+      let refPlane = stage.planes[0] ?? null;
+
       for (const token of controlled) {
         if (!token.isOwner) continue;
         if (dElev !== 0) {
@@ -319,20 +346,23 @@ export class PlaneNavigationController {
           canvasX: cx,
           canvasY: cy,
           elevation: Number(token.document.elevation) || 0,
-          duSquares: du,
-          dvSquares: dv,
+          duSquares: scaledDu,
+          dvSquares: scaledDv,
           compiledPlanes: stage.planes,
           preferredPlaneId: cutout?.lastPlaneId,
-          clampToPlane: stage.config.navigation?.clampToPlane !== false,
+          clampToPlane: nav.clampToPlane !== false,
           sceneRect
         });
         if (!res) continue;
 
-        const patch = {
-          _id: token.id,
-          x: Math.round(res.x - (token.w || 100) * 0.5),
-          y: Math.round(res.y - (token.h || 100) * 0.5)
-        };
+        const targetX = Math.round(res.x - (token.w || 100) * 0.5);
+        const targetY = Math.round(res.y - (token.h || 100) * 0.5);
+        totalDx += Math.abs(targetX - token.x);
+        totalDy += Math.abs(targetY - token.y);
+        moveCount++;
+        refPlane = stage.planesById.get(res.planeId) ?? refPlane;
+
+        const patch = { _id: token.id, x: targetX, y: targetY };
         if (res.autoSnapElevation && Math.abs(res.floorElevation - (Number(token.document.elevation) || 0)) >= 0.2) {
           patch.elevation = Math.round(res.floorElevation * 10) / 10;
         }
@@ -340,7 +370,22 @@ export class PlaneNavigationController {
       }
 
       if (updates.length > 0 && canvas?.scene) {
-        await canvas.scene.updateEmbeddedDocuments("Token", updates, { stagecraftNav: true });
+        const baseSpeed = Number(globalThis.CONFIG?.Token?.movement?.defaultSpeed) || 6;
+        const movementSpeed = moveCount > 0
+          ? computeDirectionalAnimationSpeed({
+              dx: scaledDu !== 0 ? (totalDx || 1) : 0,
+              dy: scaledDv !== 0 ? (totalDy || 1) : 0,
+              plane: refPlane,
+              moveSpeedX: speedX,
+              moveSpeedY: speedY,
+              baseSpeed
+            })
+          : baseSpeed;
+        await canvas.scene.updateEmbeddedDocuments("Token", updates, {
+          stagecraftNav: true,
+          animate: true,
+          animation: { movementSpeed }
+        });
       }
     } finally {
       this._moving = false;

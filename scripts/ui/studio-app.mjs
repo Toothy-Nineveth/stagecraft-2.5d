@@ -1,5 +1,3 @@
-// gm inspector drawer (appv2) — live 60fps preview while dragging sliders, debounced save
-
 import { EDITOR_MODES, MODULE_ID, REFLECTION_TYPES } from "../core/constants.mjs";
 import {
   computeMapRatioGridSize,
@@ -158,6 +156,7 @@ export class StagecraftStudioApp extends HandlebarsApplicationMixin(ApplicationV
       testFlip: StagecraftStudioApp._onTestFlip,
       testProne: StagecraftStudioApp._onTestProne,
       testFade: StagecraftStudioApp._onTestFade,
+      openPresetDesigner: StagecraftStudioApp._onOpenPresetDesigner,
       nudgeToken: StagecraftStudioApp._onNudgeToken,
       nudgeElev: StagecraftStudioApp._onNudgeElev
     }
@@ -263,7 +262,6 @@ export class StagecraftStudioApp extends HandlebarsApplicationMixin(ApplicationV
     const root = this.element;
     if (!root) return;
 
-    // abort previous listeners or appv2 partial renders stack them infinitely
     this._renderAbort?.abort();
     this._renderAbort = new AbortController();
     const { signal } = this._renderAbort;
@@ -299,12 +297,10 @@ export class StagecraftStudioApp extends HandlebarsApplicationMixin(ApplicationV
       r.addEventListener("input", sync, { signal });
     }
 
-    // stop summary checkbox from collapsing the <details> on click
     for (const cb of root.querySelectorAll('summary input[type="checkbox"]')) {
       cb.addEventListener("click", (ev) => ev.stopPropagation(), { signal });
     }
 
-    // live depth scrubber walks selected token toward/away from horizon smoothly
     const depthSlider = root.querySelector('[data-token-depth="true"]');
     if (depthSlider) {
       let depthTimer = null;
@@ -331,7 +327,6 @@ export class StagecraftStudioApp extends HandlebarsApplicationMixin(ApplicationV
     root.addEventListener("change", (ev) => this._handleFieldMutation(ev, false), { signal });
   }
 
-  // patch depth slider & elev badge in place so WASD updates live without nuking slider drag
   syncSelectedTokenReadout() {
     const root = this.element;
     if (!this.rendered || !root) return;
@@ -375,7 +370,13 @@ export class StagecraftStudioApp extends HandlebarsApplicationMixin(ApplicationV
     if (id === "sc-shape-horizon" || id === "sc-shape-pinch") return `${Math.round(Number(val))}%`;
     if (id === "sc-shape-tilt") return `${Math.round(Number(val))}°`;
     if (id === "sc-plane-margin") return `${Math.round(Number(val))}px`;
-    if (id === "sc-plane-refscale" || id === "sc-plane-far" || id === "sc-plane-deform") return `${Number(val).toFixed(2)}×`;
+    if (
+      id === "sc-plane-refscale"
+      || id === "sc-plane-far"
+      || id === "sc-plane-deform"
+      || id === "sc-nav-speed-x"
+      || id === "sc-nav-speed-y"
+    ) return `${Number(val).toFixed(2)}×`;
     if (id === "sc-sun-az" || id === "sc-sun-alt") return `${Math.round(Number(val))}°`;
     if (id === "sc-fade-ms") return `${Math.round(Number(val))}ms`;
     if (id === "sc-refl-blur" || id === "sc-dof-far" || id === "sc-dof-near" || id === "sc-sun-soft" || id === "sc-border-w" || id === "sc-hop-h") {
@@ -396,7 +397,6 @@ export class StagecraftStudioApp extends HandlebarsApplicationMixin(ApplicationV
   _handleFieldMutation(event, isLiveInput) {
     const el = event.target;
     if (!(el instanceof HTMLInputElement || el instanceof HTMLSelectElement) || !canvas?.scene) return;
-    // don't nuke focus mid-typing
     if (isLiveInput && el.type === "text") return;
 
     const draft = deepCloneSafe(this._pendingConfig ?? getSceneConfig(canvas.scene));
@@ -688,6 +688,10 @@ export class StagecraftStudioApp extends HandlebarsApplicationMixin(ApplicationV
     if (!c) return;
     c.fadeAlpha = 0;
     c.triggerFade(1);
+  }
+
+  static _onOpenPresetDesigner() {
+    this.controller.openPresetDesigner();
   }
 
   static async _onNudgeToken(_ev, target) {

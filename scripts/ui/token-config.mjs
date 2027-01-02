@@ -1,8 +1,7 @@
-// jams front/back standee slots into PrototypeTokenConfig & TokenConfig (v13+ native dom)
-
 import { MODULE_ID } from "../core/constants.mjs";
 import { getTokenFlags } from "../core/scene-data.mjs";
 import { getFilePickerClass, unwrapHtmlElement } from "../core/foundry-compat.mjs";
+import { getAnimationPresets } from "../rendering/animation-presets.mjs";
 
 function escapeAttr(val) {
   return String(val ?? "").replaceAll("&", "&amp;").replaceAll('"', "&quot;").replaceAll("<", "&lt;").replaceAll(">", "&gt;");
@@ -28,6 +27,10 @@ function renderTokenConfigMarkup(f, uid) {
   const backPrev = f.backImage ? `<img src="${escapeAttr(f.backImage)}" alt="Back">` : `<span class="stagecraft-thumb-empty">—</span>`;
   const sel = (curr, exp) => (String(curr) === String(exp) ? "selected" : "");
   const chk = (val) => (val ? "checked" : "");
+  const presets = getAnimationPresets();
+  const buildPresetOpts = (currentVal) =>
+    `<option value="">None</option>`
+    + presets.map((p) => `<option value="${escapeAttr(p.id)}" ${sel(currentVal, p.id)}>${escapeAttr(p.name)}</option>`).join("");
 
   return `
     <fieldset class="stagecraft-token-fieldset" data-stagecraft-injected="true">
@@ -106,6 +109,22 @@ function renderTokenConfigMarkup(f, uid) {
                 <option value="off" ${sel(f.boilLines, "off")}>Off</option>
               </select>
             </label>
+            <label class="stagecraft-mini-field">
+              <span>Idle Anim</span>
+              <select id="${uid}-idle-preset" name="flags.${MODULE_ID}.idlePreset">${buildPresetOpts(f.idlePreset)}</select>
+            </label>
+            <label class="stagecraft-mini-field">
+              <span>Move Anim</span>
+              <select id="${uid}-move-preset" name="flags.${MODULE_ID}.movePreset">${buildPresetOpts(f.movePreset)}</select>
+            </label>
+            <label class="stagecraft-mini-field">
+              <span>Hit Anim</span>
+              <select id="${uid}-dmg-preset" name="flags.${MODULE_ID}.damagePreset">${buildPresetOpts(f.damagePreset)}</select>
+            </label>
+            <label class="stagecraft-mini-field">
+              <span>Select Anim</span>
+              <select id="${uid}-sel-preset" name="flags.${MODULE_ID}.selectPreset">${buildPresetOpts(f.selectPreset)}</select>
+            </label>
           </div>
 
           <div class="stagecraft-row-inline">
@@ -175,7 +194,6 @@ function wireInjectedFieldset(fieldset) {
 
 function injectIntoTokenSheet(app, html) {
   const root = unwrapHtmlElement(html);
-  // skip duplicate inject on appv2 partial renders
   if (!root || root.querySelector('[data-stagecraft-injected="true"]')) return;
 
   const target =

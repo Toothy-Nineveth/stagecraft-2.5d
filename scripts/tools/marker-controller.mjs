@@ -1,6 +1,13 @@
 import { EDITOR_MODES } from "../core/constants.mjs";
 import { getTacticalMarkers, saveTacticalMarkers } from "../core/scene-data.mjs";
-import { deepCloneSafe, getDialogV2, getSceneRect } from "../core/foundry-compat.mjs";
+import {
+  clientToCanvasCoords,
+  deepCloneSafe,
+  getCanvasZoom,
+  getDialogV2,
+  getSceneRect,
+  isTypingTarget
+} from "../core/foundry-compat.mjs";
 import { resolveTokenPlane } from "../math/plane-solver.mjs";
 import { clampCanvasPointToPlayable } from "./plane-navigation.mjs";
 
@@ -63,7 +70,9 @@ export function openMarkerConfigDialog(marker, { onSave, onDelete } = {}) {
   if (!DialogV2) return;
 
   const gridDist = Math.max(0.5, Number(canvas?.scene?.grid?.distance) || 5);
-  const units = canvas?.scene?.grid?.units || "ft";
+  const esc = (v) => String(v ?? "").replaceAll("&", "&amp;").replaceAll('"', "&quot;").replaceAll("<", "&lt;").replaceAll(">", "&gt;");
+  const units = esc(canvas?.scene?.grid?.units || "ft");
+  const safeColor = esc(marker.color || "#f97316");
   const distVal = Math.round((Number(marker.radiusSquares) || 2) * gridDist * 10) / 10;
   const widthVal = Math.round((Number(marker.widthSquares) || 1) * gridDist * 10) / 10;
   const angleVal = Math.round(Number(marker.angleDeg) || 0);
@@ -73,7 +82,7 @@ export function openMarkerConfigDialog(marker, { onSave, onDelete } = {}) {
   const shape = marker.shape || "circle";
 
   const content = `
-    <div class="stagecraft-card" style="border:0;background:transparent;padding:0.2rem 0;">
+    <div class="stagecraft-card stagecraft-dialog-body">
       <div class="stagecraft-grid-2">
         <label class="stagecraft-mini-field">
           <span>Shape</span>
@@ -107,7 +116,7 @@ export function openMarkerConfigDialog(marker, { onSave, onDelete } = {}) {
       </div>
       <div class="stagecraft-row-inline">
         <span class="stagecraft-mini-label">Color</span>
-        <input type="color" name="color" value="${marker.color || "#f97316"}">
+        <input type="color" name="color" value="${safeColor}">
         <label class="stagecraft-check-pill">
           <input type="checkbox" name="showLabel" ${showLabel ? "checked" : ""}>
           <span>Distance Label</span>
@@ -155,29 +164,6 @@ export function openMarkerConfigDialog(marker, { onSave, onDelete } = {}) {
       }
     ]
   }).render({ force: true });
-}
-
-function clientToCanvasCoords(clientX, clientY) {
-  if (typeof canvas?.canvasCoordinatesFromClient === "function") {
-    return canvas.canvasCoordinatesFromClient({ x: clientX, y: clientY });
-  }
-  const view = canvas?.app?.view ?? (typeof document !== "undefined" ? document.getElementById("board") : null);
-  const rect = view?.getBoundingClientRect?.() ?? { left: 0, top: 0 };
-  if (canvas?.stage?.worldTransform) {
-    const local = canvas.stage.worldTransform.applyInverse(new PIXI.Point(clientX - rect.left, clientY - rect.top));
-    return { x: local.x, y: local.y };
-  }
-  return { x: clientX - rect.left, y: clientY - rect.top };
-}
-
-function getCanvasZoom() {
-  return Math.max(0.15, Number(canvas?.stage?.scale?.x) || 1);
-}
-
-function isTypingTarget(el) {
-  if (!el) return false;
-  const tag = el.tagName?.toUpperCase();
-  return tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT" || Boolean(el.isContentEditable);
 }
 
 export class MarkerInteractionController {

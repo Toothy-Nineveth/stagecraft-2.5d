@@ -1,4 +1,6 @@
+// Projective 3x3 homography (Heckbert 1989) mapping calibration square [TL, TR, BR, BL] onto an infinite ground plane.
 const EPS = 1e-8;
+const VISUAL_SCALE_REF_SQUARES = 8;
 
 export function warpDepthV(v, depthCurve = 1.0) {
   const g = Math.min(4.0, Math.max(0.2, Number(depthCurve) || 1.0));
@@ -201,6 +203,9 @@ export class ProjectivePlane {
     this._midRawScale = this.valid
       ? Math.max(0.05, this._rawPixelsPerSquareAtQuadUV(0.5, 0.5) / this.gridSize)
       : 1.0;
+    this._midVisualScale = this.valid
+      ? Math.max(0.05, this._rawUnitUPixelsAtQuadUV(0.5, 0.5) / (VISUAL_SCALE_REF_SQUARES * this.gridSize))
+      : 1.0;
 
     const nearPt = this.valid ? applyHomography(this.H, 0.5, 1.0) : { x: (bl.x + br.x) * 0.5, y: (bl.y + br.y) * 0.5 };
     this._nearHorizonDist = this.vanishingLine.finite
@@ -239,6 +244,7 @@ export class ProjectivePlane {
       };
     }
 
+    // Vanishing line l_inf = H^-T * [0, 0, 1]^T (row 2 of HInv), oriented positive on the ground side.
     const a = this.HInv[6];
     const b = this.HInv[7];
     const c = this.HInv[8];
@@ -365,17 +371,20 @@ export class ProjectivePlane {
     };
   }
 
-  _rawPixelsPerSquareAtQuadUV(u, vq) {
-    if (!this.H) return this.gridSize;
+  _rawUnitUPixelsAtQuadUV(u, vq) {
+    if (!this.H) return this.gridSize * VISUAL_SCALE_REF_SQUARES;
     const H = this.H;
     const w = H[6] * u + H[7] * vq + H[8];
-    if (w <= 0.05) return this.gridSize * (this.data.minScale ?? 0.14);
+    if (w <= 0.05) return this.gridSize * VISUAL_SCALE_REF_SQUARES * (this.data.minScale ?? 0.14);
 
     const X = H[0] * u + H[1] * vq + H[2];
     const Y = H[3] * u + H[4] * vq + H[5];
     const invW2 = 1 / (w * w);
-    const pxPerUnitU = Math.hypot((H[0] * w - H[6] * X) * invW2, (H[3] * w - H[6] * Y) * invW2);
-    return pxPerUnitU / Math.max(0.5, Number(this.data.worldWidth) || 10);
+    return Math.hypot((H[0] * w - H[6] * X) * invW2, (H[3] * w - H[6] * Y) * invW2);
+  }
+
+  _rawPixelsPerSquareAtQuadUV(u, vq) {
+    return this._rawUnitUPixelsAtQuadUV(u, vq) / Math.max(0.5, Number(this.data.worldWidth) || VISUAL_SCALE_REF_SQUARES);
   }
 
   getLocalPixelsPerSquare(u, v) {
@@ -389,8 +398,9 @@ export class ProjectivePlane {
     return this._rawPixelsPerSquareAtQuadUV(u, warpDepthV(v, this.depthCurve));
   }
 
+  // True projective scale is proportional to perpendicular distance from the tilted vanishing line l_inf.
   getScaleAtCanvas(x, y) {
-    const mid = this._midRawScale || 1.0;
+    const mid = this._midVisualScale || 1.0;
     let ratio = 1.0;
     if (this.vanishingLine.finite) {
       const s = Math.max(this.horizonMarginPx * 0.25, this.signedDistanceToHorizon(x, y));
@@ -398,7 +408,7 @@ export class ProjectivePlane {
     } else {
       const uv = this.canvasToUV(x, y);
       if (uv.valid) {
-        const baseRaw = this._rawPixelsPerSquareAtQuadUV(uv.u, uv.vq) / this.gridSize;
+        const baseRaw = this._rawUnitUPixelsAtQuadUV(uv.u, uv.vq) / (VISUAL_SCALE_REF_SQUARES * this.gridSize);
         ratio = Math.max(0.04, baseRaw / mid);
       }
     }
@@ -410,7 +420,7 @@ export class ProjectivePlane {
   getScaleAtUV(u, v) {
     const pt = this.uvToCanvas(u, v);
     if (pt.valid) return this.getScaleAtCanvas(pt.x, pt.y);
-    return Math.max(Number(this.data.minScale) || 0.14, this._midRawScale * (Number(this.data.referenceScale) || 1.0));
+    return Math.max(Number(this.data.minScale) || 0.14, this._midVisualScale * (Number(this.data.referenceScale) || 1.0));
   }
 
   getFloorElevationAtUV(u, v) {

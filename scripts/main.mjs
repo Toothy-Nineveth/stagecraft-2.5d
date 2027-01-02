@@ -1,19 +1,30 @@
-// stagecraft 2.5d entrypoint & foundry v13+ hook glue
-
 import { EDITOR_MODES, MODULE_ID } from "./core/constants.mjs";
-import { getSceneConfig, saveSceneConfig } from "./core/scene-data.mjs";
+import { getSceneConfig, getTokenFlags, saveSceneConfig } from "./core/scene-data.mjs";
 import { loadTemplatesSafe } from "./core/foundry-compat.mjs";
 import { resolveTokenPlane } from "./math/plane-solver.mjs";
+import {
+  encodePresetShareCode,
+  generateRandomPresets,
+  getAnimationPresetById,
+  getAnimationPresets,
+  installPresetFromCode,
+  upsertAnimationPresets
+} from "./rendering/animation-presets.mjs";
 import { StageRenderer } from "./rendering/stage-renderer.mjs";
 import { TacticalProjector } from "./rendering/tactical-projector.mjs";
 import { StageCanvasEditor } from "./tools/canvas-editor.mjs";
 import { StageDragDropHandler } from "./tools/drag-drop.mjs";
 import { MarkerInteractionController } from "./tools/marker-controller.mjs";
-import { PlaneNavigationController, snapCanvasPointToPlane } from "./tools/plane-navigation.mjs";
+import {
+  PlaneNavigationController,
+  computeDirectionalAnimationSpeed,
+  snapCanvasPointToPlane
+} from "./tools/plane-navigation.mjs";
 import { registerTokenConfigHooks } from "./ui/token-config.mjs";
 import { registerSceneControlButtons } from "./ui/scene-controls.mjs";
 import { StagecraftStudioApp } from "./ui/studio-app.mjs";
 import { StagecraftMinimapApp } from "./ui/minimap-app.mjs";
+import { StagecraftPresetDesignerApp, registerModuleSettings } from "./ui/preset-designer-app.mjs";
 
 function extractActorHP(source) {
   const sys = source?.system ?? source;
@@ -37,7 +48,18 @@ class StagecraftController {
 
     this.studioApp = null;
     this.minimapApp = null;
+    this.presetDesignerApp = null;
     this._actorHpCache = new Map();
+  }
+
+  openPresetDesigner() {
+    if (!this.presetDesignerApp) this.presetDesignerApp = new StagecraftPresetDesignerApp();
+    this.presetDesignerApp.render({ force: true });
+  }
+
+  playAnimationPreset(tokenOrId, presetOrId) {
+    const id = typeof tokenOrId === "string" ? tokenOrId : tokenOrId?.id;
+    return Boolean(this.stageRenderer.getCutout(id)?.playAnimationPreset(presetOrId));
   }
 
   openStudio() {
@@ -89,27 +111,43 @@ class StagecraftController {
 const controller = new StagecraftController();
 
 Hooks.once("init", async () => {
+  registerModuleSettings(controller);
+
   await loadTemplatesSafe([
     `modules/${MODULE_ID}/templates/studio.hbs`,
-    `modules/${MODULE_ID}/templates/minimap.hbs`
+    `modules/${MODULE_ID}/templates/minimap.hbs`,
+    `modules/${MODULE_ID}/templates/preset-designer.hbs`
   ]);
 
   registerTokenConfigHooks();
   registerSceneControlButtons(controller);
 
+  // Expose a frozen facade only; internal engine instances stay enclosed in module scope.
   const mod = game.modules.get(MODULE_ID);
   if (mod) {
-    mod.api = {
-      controller,
+    mod.api = Object.freeze({
       openStudio: () => controller.openStudio(),
       openMinimap: () => controller.openMinimap(),
+      openPresetDesigner: () => controller.openPresetDesigner(),
       setEditorMode: (mode, id) => controller.setEditorMode(mode, id),
       getSceneConfig: (scene) => getSceneConfig(scene ?? canvas?.scene),
       saveSceneConfig: (cfg, scene) => saveSceneConfig(cfg, scene ?? canvas?.scene),
       triggerHitWobble: (token, intensity = 1.0) => controller.triggerHitWobble(token, intensity),
       triggerFade: (token, alpha = 1.0) => controller.triggerFade(token, alpha),
       setTokenDepth: (token, opts) => controller.planeNav.setTokenDepth(token, opts),
-      projectPointToUV: (x, y, elev = 0) => resolveTokenPlane(x, y, elev, controller.stageRenderer.planes),
+      projectPointToUV: (x, y, elev = 0) => {
+        const res = resolveTokenPlane(x, y, elev, controller.stageRenderer.planes);
+        return res ? { planeId: res.planeId, u: res.u, v: res.v, scale: res.scale, depth: res.depth } : null;
+      },
+      listAnimationPresets: () => getAnimationPresets(),
+      registerAnimationPreset: (preset) => upsertAnimationPresets(preset),
+      installPresetCode: (code) => installPresetFromCode(code),
+      exportPresetCode: (presetId, opts) => {
+        const p = getAnimationPresetById(presetId);
+        return p ? encodePresetShareCode(p, opts) : null;
+      },
+      generateRandomPresetCodes: (count = 5) => generateRandomPresets(count).map((g) => ({ name: g.preset.name, trigger: g.preset.trigger, code: g.code })),
+      playAnimationPreset: (token, presetId) => controller.playAnimationPreset(token, presetId),
       debug: () => {
         const s = controller.stageRenderer;
         const rows = [...s.cutouts.values()].map((c) => ({
@@ -126,7 +164,7 @@ Hooks.once("init", async () => {
         console.table(rows);
         return { active: s._stageActive, planes: s.planes.length, cutouts: rows };
       }
-    };
+    });
   }
 });
 
@@ -139,20 +177,19 @@ Hooks.on("canvasReady", async () => {
     if (controller.studioApp?.rendered) controller.studioApp.render();
     if (controller.minimapApp?.rendered) controller.minimapApp.render();
   } catch (err) {
-    console.error(`[${MODULE_ID}] canvasReady ate shit:`, err);
+    console.error(`[${MODULE_ID}] canvasReady failed:`, err);
   }
 });
 
 Hooks.on("canvasTearDown", () => {
   try {
-    // silent: true or ui.controls re-renders mid scene-nuke and breaks shit
     controller.canvasEditor.setMode(EDITOR_MODES.NONE, null, { silent: true });
     controller.dragDrop.detach();
     controller.planeNav.detach();
     controller.markerController.detach();
     controller.stageRenderer.unmount();
   } catch (err) {
-    console.error(`[${MODULE_ID}] canvasTearDown ate shit:`, err);
+    console.error(`[${MODULE_ID}] canvasTearDown failed:`, err);
   }
 });
 
@@ -167,7 +204,7 @@ Hooks.on("updateScene", async (scene, changes) => {
     if (controller.minimapApp?.rendered) controller.minimapApp.render();
     ui?.controls?.render?.();
   } catch (err) {
-    console.error(`[${MODULE_ID}] updateScene ate shit:`, err);
+    console.error(`[${MODULE_ID}] updateScene failed:`, err);
   }
 });
 
@@ -182,36 +219,53 @@ Hooks.on("deleteToken", (tokenDoc) => {
   controller.stageRenderer.removeToken(tokenDoc.id);
 });
 
-// clamp dropped tokens inside horizon & optionally snap onto perspective plane grid
 Hooks.on("preUpdateToken", (tokenDoc, changes, options) => {
-  if (options?.stagecraftNav || tokenDoc.parent?.id !== canvas?.scene?.id) return;
+  if (tokenDoc.parent?.id !== canvas?.scene?.id) return;
   if (changes.x === undefined && changes.y === undefined) return;
   const stage = controller.stageRenderer;
   if (!stage._stageActive || !stage.config?.enabled) return;
 
   const nav = stage.config.navigation ?? {};
-  if (!nav.clampToPlane && !nav.snapToPerspectiveGrid) return;
-
   const placeable = tokenDoc.object ?? canvas?.tokens?.get(tokenDoc.id);
   const w = placeable?.w || canvas?.grid?.size || 100;
   const h = placeable?.h || canvas?.grid?.size || 100;
-  const cx = (changes.x ?? tokenDoc.x) + w * 0.5;
-  const cy = (changes.y ?? tokenDoc.y) + h * 0.5;
   const cutout = stage.getCutout(tokenDoc.id);
 
-  const snapped = snapCanvasPointToPlane({
-    canvasX: cx,
-    canvasY: cy,
-    elevation: changes.elevation ?? tokenDoc.elevation ?? 0,
-    compiledPlanes: stage.planes,
-    preferredPlaneId: cutout?.lastPlaneId,
-    snapGrid: Boolean(nav.snapToPerspectiveGrid),
-    clampHorizon: nav.clampToPlane !== false
-  });
+  if (!options?.stagecraftNav && (nav.clampToPlane || nav.snapToPerspectiveGrid)) {
+    const cx = (changes.x ?? tokenDoc.x) + w * 0.5;
+    const cy = (changes.y ?? tokenDoc.y) + h * 0.5;
+    const snapped = snapCanvasPointToPlane({
+      canvasX: cx,
+      canvasY: cy,
+      elevation: changes.elevation ?? tokenDoc.elevation ?? 0,
+      compiledPlanes: stage.planes,
+      preferredPlaneId: cutout?.lastPlaneId,
+      snapGrid: Boolean(nav.snapToPerspectiveGrid),
+      clampHorizon: nav.clampToPlane !== false
+    });
 
-  if (snapped) {
-    changes.x = Math.round(snapped.x - w * 0.5);
-    changes.y = Math.round(snapped.y - h * 0.5);
+    if (snapped) {
+      changes.x = Math.round(snapped.x - w * 0.5);
+      changes.y = Math.round(snapped.y - h * 0.5);
+    }
+  }
+
+  if (options && options.animate !== false && !options.animation?.movementSpeed) {
+    const dx = (changes.x ?? tokenDoc.x) - tokenDoc.x;
+    const dy = (changes.y ?? tokenDoc.y) - tokenDoc.y;
+    if (Math.hypot(dx, dy) > 1) {
+      const plane = stage.planesById.get(cutout?.lastPlaneId) ?? stage.planes[0] ?? null;
+      const baseSpeed = Number(globalThis.CONFIG?.Token?.movement?.defaultSpeed) || 6;
+      const movementSpeed = computeDirectionalAnimationSpeed({
+        dx,
+        dy,
+        plane,
+        moveSpeedX: nav.moveSpeedX ?? 1.0,
+        moveSpeedY: nav.moveSpeedY ?? 1.0,
+        baseSpeed
+      });
+      options.animation = { ...(options.animation ?? {}), movementSpeed };
+    }
   }
 });
 
@@ -222,7 +276,10 @@ Hooks.on("updateToken", async (tokenDoc, changes, _opts, userId) => {
   if (!cutout && placeable) cutout = controller.stageRenderer.addToken(placeable);
   if (!cutout) return;
 
-  if (changes?.flags?.[MODULE_ID] || changes?.texture) await cutout.refreshTextures();
+  if (changes?.flags?.[MODULE_ID] || changes?.texture) {
+    cutout.invalidateFlags();
+    await cutout.refreshTextures();
+  }
 
   if (
     (changes.x !== undefined || changes.y !== undefined || changes.elevation !== undefined)
@@ -232,7 +289,6 @@ Hooks.on("updateToken", async (tokenDoc, changes, _opts, userId) => {
     controller.studioApp.syncSelectedTokenReadout();
   }
 
-  // auto-snap elevation when walking up sloped stairs/curbs
   if (
     userId === game?.user?.id
     && (changes.x !== undefined || changes.y !== undefined)
@@ -278,6 +334,8 @@ Hooks.on("moveToken", (tokenDoc, movement) => {
 Hooks.on("controlToken", (token, controlled) => {
   if (controller.studioApp?.rendered) controller.studioApp.render();
   if (!controlled || !controller.stageRenderer.config?.enabled) return;
+  const flags = getTokenFlags(token);
+  if (flags.selectPreset) controller.playAnimationPreset(token.id, flags.selectPreset);
   if (controller.stageRenderer.config.cutoutDefaults?.wobbleOnSelectEnabled === false) return;
   controller.stageRenderer.getCutout(token.id)?.triggerWobble({ strength: 0.14, flash: 0, squash: 0.06 });
 });
@@ -287,8 +345,20 @@ Hooks.on("preUpdateActor", (actor) => {
   if (prevHp !== null) controller._actorHpCache.set(actor.id, prevHp);
 });
 
-Hooks.on("updateActor", (actor) => {
+Hooks.on("updateActor", (actor, changes) => {
   if (!controller.stageRenderer.config?.enabled) return;
+
+  const activeTokens = actor.getActiveTokens?.(true, true) ?? [];
+  if (changes?.prototypeToken?.flags?.[MODULE_ID]) {
+    for (const tokDoc of activeTokens) {
+      const cutout = controller.stageRenderer.getCutout(tokDoc.id);
+      if (cutout) {
+        cutout.invalidateFlags();
+        cutout.refreshTextures();
+      }
+    }
+  }
+
   if (controller.stageRenderer.config.cutoutDefaults?.wobbleOnDamageEnabled === false) return;
 
   const prevHp = controller._actorHpCache.get(actor.id);
@@ -296,7 +366,9 @@ Hooks.on("updateActor", (actor) => {
   controller._actorHpCache.delete(actor.id);
 
   if (prevHp !== null && newHp !== null && newHp < prevHp) {
-    for (const tokDoc of actor.getActiveTokens?.(true, true) ?? []) {
+    for (const tokDoc of activeTokens) {
+      const flags = getTokenFlags(tokDoc);
+      if (flags.damagePreset) controller.playAnimationPreset(tokDoc.id, flags.damagePreset);
       controller.triggerHitWobble(tokDoc.id, 1.0);
     }
   }

@@ -1,5 +1,3 @@
-// v13 getSceneControlButtons uses records not arrays, don't .push() lmao
-
 import { EDITOR_MODES } from "../core/constants.mjs";
 import { getSceneConfig, saveSceneConfig } from "../core/scene-data.mjs";
 

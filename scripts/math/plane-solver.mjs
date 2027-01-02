@@ -53,14 +53,40 @@ export function resolveTokenPlane(x, y, tokenElevation, compiledPlanes, preferre
   if (!compiledPlanes?.length) return null;
 
   const elev = Number(tokenElevation) || 0;
-  const candidates = [];
 
-  const linkedFromPrev = new Set();
+  // Fast path for single-plane scenes avoids allocating candidate arrays every tick.
+  if (compiledPlanes.length === 1) {
+    const plane = compiledPlanes[0];
+    if (plane.vanishingLine.finite && plane.signedDistanceToHorizon(x, y) < 2) return null;
+    const uv = plane.canvasToUV(x, y);
+    if (!uv.valid) return null;
+    if (plane.H[6] * uv.u + plane.H[7] * (uv.vq ?? uv.v) + plane.H[8] <= 0.02) return null;
+    const hasWalkPoly = Array.isArray(plane.data.walkablePolygon) && plane.data.walkablePolygon.length >= 3;
+    const inside = hasWalkPoly
+      ? isPointInPolygon(x, y, plane.data.walkablePolygon)
+      : (plane.unbounded ? true : uv.inside);
+    return finalizePlaneResult({
+      plane,
+      x,
+      y,
+      u: uv.u,
+      v: uv.v,
+      inside,
+      floorElev: plane.getFloorElevationAtUV(uv.u, uv.v)
+    }, elev);
+  }
+
+  const candidates = [];
+  let linkedFromPrev = null;
   if (preferredPlaneId) {
     const prev = compiledPlanes.find((p) => p.id === preferredPlaneId);
-    for (const link of prev?.data?.links ?? []) {
-      const id = typeof link === "string" ? link : link?.targetPlaneId;
-      if (id) linkedFromPrev.add(id);
+    const links = prev?.data?.links;
+    if (links?.length) {
+      linkedFromPrev = new Set();
+      for (const link of links) {
+        const id = typeof link === "string" ? link : link?.targetPlaneId;
+        if (id) linkedFromPrev.add(id);
+      }
     }
   }
 
@@ -89,7 +115,7 @@ export function resolveTokenPlane(x, y, tokenElevation, compiledPlanes, preferre
       elevDiff: elev - floorElev,
       absElevDiff: Math.abs(elev - floorElev),
       isPreferred: plane.id === preferredPlaneId,
-      isLinked: linkedFromPrev.has(plane.id)
+      isLinked: linkedFromPrev ? linkedFromPrev.has(plane.id) : false
     });
   }
 
@@ -149,7 +175,7 @@ export function computeDepthSortKey({
     : base;
 }
 
-// kahn topo sort so flying dudes soar over cars while staying behind tall buildings rahhhh
+// Topological depth sort (Kahn) resolves tokens flying over short foreground masks while staying behind tall ones.
 export function assignExactDepthOrder(items) {
   const n = items.length;
   const zMap = new Map();
@@ -192,7 +218,6 @@ export function assignExactDepthOrder(items) {
     }
   }
 
-  // cycle fallback so cursed geometry doesn't vanish tokens
   if (order.length < n) {
     const rest = [];
     for (let i = 0; i < n; i++) if (!visited[i]) rest.push(i);
@@ -277,7 +302,6 @@ export function computeDirectionalShadow({
   const widthSq = Math.max(0.25, (cutoutWidthPx / pxPerSq) * 0.72);
   const heightSq = Math.max(0.4, (cutoutHeightPx / pxPerSq) * 0.92);
 
-  // higher up = smaller, softer, further drifted shadow
   const elevSq = Math.max(0, elevationAboveFloor) / 5;
   const shrink = 1 / (1 + elevSq * 0.16);
   const alpha = (Number(sunConfig.opacity) ?? 0.5) / (1 + elevSq * 0.22);

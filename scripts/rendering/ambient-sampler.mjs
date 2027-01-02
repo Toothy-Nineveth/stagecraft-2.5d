@@ -76,7 +76,6 @@ export class AmbientColorSampler {
           this._cachedSrc = src;
           resolve(true);
         } catch {
-          // cors tainted canvas, bail quietly lmao
           this._imageData = null;
           this._cachedSrc = src;
           resolve(false);
@@ -167,7 +166,6 @@ export class AmbientColorSampler {
     if (photoStr > 0.01) {
       const s = this.samplePhotoAt(canvasX, canvasY, Number(cfg.sampleRadius) || 18);
       if (s.valid) {
-        // lift shadows so dark asphalt doesn't turn dudes into void demons
         const lift = 0.34;
         const scale = 1.05 - lift * 0.5;
         photoR = 1 + (lift + s.r * scale - 1) * photoStr;

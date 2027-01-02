@@ -1,8 +1,7 @@
-// per-token 2.5d standee: lazy gpu meshes + throttled ambient sampling
-
 import { getTokenFlags } from "../core/scene-data.mjs";
 import { getTokenMesh, isTokenProne, loadTextureSafe } from "../core/foundry-compat.mjs";
 import { computeDepthEffects, computeDirectionalShadow } from "../math/plane-solver.mjs";
+import { evaluateAnimationPreset, getAnimationPresetById } from "./animation-presets.mjs";
 import {
   createPaperCutoutFilter,
   createReflectionFilter,
@@ -13,6 +12,7 @@ import {
 } from "./shaders.mjs";
 
 const MESH_SEGMENTS = 5;
+const MAX_TRAIL_SLOTS = 10;
 
 export class CutoutActor {
   constructor(token, stageRenderer) {
@@ -20,7 +20,6 @@ export class CutoutActor {
     this.stage = stageRenderer;
     this.destroyed = false;
 
-    // start hidden till real texture resolves so empty textures don't flash garbage
     this.standeeContainer = new PIXI.Container();
     this.standeeContainer.sortableChildren = false;
     this.standeeContainer.eventMode = "none";
@@ -38,6 +37,11 @@ export class CutoutActor {
     this.reflectionContainer.eventMode = "none";
     this.reflectionContainer.visible = false;
 
+    this.trailLayer = new PIXI.Container();
+    this.trailLayer.eventMode = "none";
+    this.trailLayer.visible = false;
+    this.standeeContainer.addChild(this.trailLayer);
+
     this.elevationPlumbGfx = new PIXI.Graphics();
     this.elevationPlumbGfx.visible = false;
     this.standeeContainer.addChild(this.elevationPlumbGfx);
@@ -47,7 +51,6 @@ export class CutoutActor {
     this.sprite.visible = false;
     this.standeeContainer.addChild(this.sprite);
 
-    // lazy gpu junk — don't spawn unless actually needed
     this.proneMesh = null;
     this.shadowMesh = null;
     this.shadowSilhouetteFilter = null;
@@ -64,7 +67,8 @@ export class CutoutActor {
     this.dofBlurFilter = null;
     this._filterMask = 0;
 
-    const flags = getTokenFlags(token);
+    this._cachedFlags = getTokenFlags(token);
+    const flags = this._cachedFlags;
     this.frontSrc = "";
     this.backSrc = "";
     const existingTex = !flags.standeeImage ? getTokenMesh(token)?.texture : null;
@@ -111,10 +115,24 @@ export class CutoutActor {
     this._floatSeed = Math.random() * Math.PI * 2;
     this._meshSuppressed = false;
     this._borderHidden = false;
+    this._lastRingSig = "";
+    this._lastPlumbSig = "";
+    this._activeOneShot = null;
+    this._trailSlots = [];
+    this._trailSpawnCd = 0;
+    this._trailIdlePhase = Math.random() * Math.PI * 2;
 
-    // bind already-loaded mesh texture right away so frame 0 isn't blank
     if (this.frontTexture !== PIXI.Texture.EMPTY) this._syncActiveTexture();
     this._textureReady = this.refreshTextures();
+  }
+
+  invalidateFlags() {
+    this._cachedFlags = null;
+  }
+
+  _getFlags() {
+    if (!this._cachedFlags) this._cachedFlags = getTokenFlags(this.token);
+    return this._cachedFlags;
   }
 
   _ensureProneMesh() {
@@ -183,7 +201,8 @@ export class CutoutActor {
 
   async refreshTextures() {
     if (this.destroyed) return;
-    const flags = getTokenFlags(this.token);
+    this.invalidateFlags();
+    const flags = this._getFlags();
     const desiredFront = flags.standeeImage?.trim() || this.token.document?.texture?.src || "";
     const desiredBack = flags.backImage?.trim() || "";
 
@@ -253,6 +272,16 @@ export class CutoutActor {
     this.targetFadeAlpha = Math.max(0, Math.min(1, targetAlpha));
   }
 
+  playAnimationPreset(presetOrId) {
+    const preset = typeof presetOrId === "string" ? getAnimationPresetById(presetOrId) : presetOrId;
+    if (!preset) return false;
+    const maxSec = preset.loop
+      ? Math.max(3.2, ((Number(preset.durationMs) || 1200) / 1000) * 2)
+      : Infinity;
+    this._activeOneShot = { preset, elapsedSec: 0, maxSec };
+    return true;
+  }
+
   notifyMovement(dx, dy, dv = 0) {
     if (Math.abs(dx) > 4) {
       const wantsLeft = dx < 0;
@@ -265,9 +294,13 @@ export class CutoutActor {
       if (walkingAway !== this.targetShowingBack) this.triggerCardFlip(this.targetFacingLeft, walkingAway);
     }
 
-    if (Math.hypot(dx, dy) > 6 && this.stage.config?.cutoutDefaults?.hopOnMoveEnabled !== false) {
-      this.hopActive = true;
-      this.hopDecay = 0.35;
+    if (Math.hypot(dx, dy) > 6) {
+      const flags = this._getFlags();
+      if (flags.movePreset) this.playAnimationPreset(flags.movePreset);
+      if (this.stage.config?.cutoutDefaults?.hopOnMoveEnabled !== false) {
+        this.hopActive = true;
+        this.hopDecay = 0.35;
+      }
     }
   }
 
@@ -286,7 +319,6 @@ export class CutoutActor {
       }
     }
 
-    // hide foundry's giant flat yellow square; we draw a proper perspective floor ring instead
     const border = this.token?.border;
     if (border) {
       if (suppress) {
@@ -302,8 +334,7 @@ export class CutoutActor {
   update(dtSec, timeSec, sceneConfig, planeResult) {
     if (this.destroyed || !this.token || this.token.destroyed) return;
 
-    const flags = getTokenFlags(this.token);
-    // grab foundry's live mesh texture if async loader is still chewing or returned empty
+    const flags = this._getFlags();
     if ((!this.sprite.texture || this.sprite.texture === PIXI.Texture.EMPTY) && !flags.standeeImage) {
       const liveTex = getTokenMesh(this.token)?.texture;
       if (liveTex && liveTex !== PIXI.Texture.EMPTY && liveTex.width > 1) {
@@ -318,6 +349,10 @@ export class CutoutActor {
       this.standeeContainer.visible = false;
       this.shadowContainer.visible = false;
       this.reflectionContainer.visible = false;
+      if (this._trailSlots.length) {
+        for (const s of this._trailSlots) s.sprite.visible = false;
+        this.trailLayer.visible = false;
+      }
       return;
     }
 
@@ -365,7 +400,6 @@ export class CutoutActor {
     this._lastY = this.token.y;
     this._lastV = planeResult.v;
 
-    // paper card-flip squash to 0, swap art, bounce back
     let flipScaleX = 1.0;
     if (this.flipProgress < 1.0) {
       const durSec = Math.max(0.08, (Number(defaults?.cardFlipDurationMs) || 260) / 1000);
@@ -439,34 +473,103 @@ export class CutoutActor {
       floatY = (0.5 + 0.5 * Math.sin(timeSec * spd * Math.PI * 2 + this._floatSeed)) * amp;
     }
 
+    let presetOffX = 0, presetOffY = 0, presetRot = 0, presetSX = 1, presetSY = 1, presetAlpha = 1, presetFlash = 0;
+    let presetSwayAmp = 0, presetSwaySpeed = 1, presetTrailStrength = 0, presetTrailColor = "#111026";
+    if (flags.idlePreset && this.proneProgress < 0.5) {
+      const idleDef = getAnimationPresetById(flags.idlePreset);
+      if (idleDef) {
+        const p = evaluateAnimationPreset(idleDef, timeSec + this._floatSeed);
+        if (!p.finished) {
+          presetOffX += p.offsetX * scale;
+          presetOffY += p.offsetY * scale;
+          presetRot += p.rotation;
+          presetSX *= p.scaleX;
+          presetSY *= p.scaleY;
+          presetAlpha *= p.alphaMul;
+          presetFlash = Math.max(presetFlash, p.flash);
+          if (p.swayAmp > presetSwayAmp) {
+            presetSwayAmp = p.swayAmp;
+            presetSwaySpeed = p.swaySpeed;
+          }
+          if (p.trailStrength > presetTrailStrength) {
+            presetTrailStrength = p.trailStrength;
+            presetTrailColor = p.trailColor;
+          }
+        }
+      }
+    }
+    if (this._activeOneShot) {
+      this._activeOneShot.elapsedSec += dtSec;
+      const p = this._activeOneShot.elapsedSec >= this._activeOneShot.maxSec
+        ? { finished: true }
+        : evaluateAnimationPreset(this._activeOneShot.preset, this._activeOneShot.elapsedSec);
+      if (p.finished) {
+        this._activeOneShot = null;
+      } else {
+        presetOffX += p.offsetX * scale;
+        presetOffY += p.offsetY * scale;
+        presetRot += p.rotation;
+        presetSX *= p.scaleX;
+        presetSY *= p.scaleY;
+        presetAlpha *= p.alphaMul;
+        presetFlash = Math.max(presetFlash, p.flash);
+        if (p.swayAmp > presetSwayAmp) {
+          presetSwayAmp = p.swayAmp;
+          presetSwaySpeed = p.swaySpeed;
+        }
+        if (p.trailStrength > presetTrailStrength) {
+          presetTrailStrength = p.trailStrength;
+          presetTrailColor = p.trailColor;
+        }
+      }
+    }
+
     const slideDrop = flags.fadeAnimation === "slide" ? (1 - this.fadeAlpha) * 28 * scale : 0;
-    const totalLiftPx = planeResult.liftPixels + hopY + floatY + slideDrop;
+    const totalLiftPx = planeResult.liftPixels + hopY + floatY + slideDrop + presetOffY;
     const vl = planeResult.plane.vanishingLine;
     const rollRad = vl?.finite ? vl.rollRad : 0;
     const upX = vl?.finite ? -vl.nx : 0;
     const upY = vl?.finite ? -vl.ny : -1;
-    const standeeX = groundX + upX * totalLiftPx;
-    const standeeY = groundY + upY * totalLiftPx;
+    const rightX = vl?.finite ? vl.tx : 1;
+    const rightY = vl?.finite ? vl.ty : 0;
+    const standeeX = groundX + upX * totalLiftPx + rightX * presetOffX;
+    const standeeY = groundY + upY * totalLiftPx + rightY * presetOffX;
+    const effectiveAlpha = Math.min(1, Math.max(0, this.fadeAlpha * presetAlpha));
 
-    this._updateCutoutShader(dtSec, timeSec, sceneConfig, flags, planeResult, groundX, groundY);
+    this._updateCutoutShader(
+      dtSec,
+      timeSec,
+      sceneConfig,
+      flags,
+      planeResult,
+      groundX,
+      groundY,
+      presetFlash,
+      effectiveAlpha,
+      presetSwayAmp,
+      presetSwaySpeed
+    );
 
     const footAnchorY = Math.min(1.0, Math.max(0.5, Number(flags.footOffsetY) || 0.96));
-    const squashY = 1 - this.wobbleSquash * 0.35;
-    const squashX = 1 + this.wobbleSquash * 0.25;
+    const squashY = (1 - this.wobbleSquash * 0.35) * presetSY;
+    const squashX = (1 + this.wobbleSquash * 0.25) * presetSX;
+    const finalScaleX = scaleX * mirrorSign * flipScaleX * squashX;
+    const finalScaleY = scaleY * squashY;
+    const finalRot = rollRad + this.wobbleAngle + hopTilt + presetRot;
 
     if (this.proneProgress <= 0.005) {
       this.sprite.visible = true;
       if (this.proneMesh) this.proneMesh.visible = false;
       this.sprite.anchor.set(0.5, footAnchorY);
       this.sprite.position.set(standeeX, standeeY);
-      this.sprite.scale.set(scaleX * mirrorSign * flipScaleX * squashX, scaleY * squashY);
-      this.sprite.rotation = rollRad + this.wobbleAngle + hopTilt;
-      this.sprite.alpha = this._filterMask & 1 ? 1.0 : this.fadeAlpha;
+      this.sprite.scale.set(finalScaleX, finalScaleY);
+      this.sprite.rotation = finalRot;
+      this.sprite.alpha = this._filterMask & 1 ? 1.0 : effectiveAlpha;
     } else {
       const mesh = this._ensureProneMesh();
       this.sprite.visible = false;
       mesh.visible = true;
-      mesh.alpha = this._filterMask & 1 ? 1.0 : this.fadeAlpha;
+      mesh.alpha = this._filterMask & 1 ? 1.0 : effectiveAlpha;
       this._updatePronePerspectiveMesh({
         mesh,
         plane: planeResult.plane,
@@ -474,8 +577,8 @@ export class CutoutActor {
         v: planeResult.v,
         standeeX,
         standeeY,
-        displayW: displayW * Math.abs(flipScaleX),
-        displayH,
+        displayW: displayW * Math.abs(flipScaleX * presetSX),
+        displayH: displayH * Math.abs(presetSY),
         mirrorSign,
         proneT: this._easeOutBounceSubtle(this.proneProgress),
         liftPx: totalLiftPx,
@@ -484,10 +587,33 @@ export class CutoutActor {
       });
     }
 
+    this._updateGhostTrail({
+      dtSec,
+      timeSec,
+      tex,
+      standeeX,
+      standeeY,
+      scaleX: finalScaleX,
+      scaleY: finalScaleY,
+      rotation: finalRot,
+      footAnchorY,
+      dx,
+      dy,
+      frameDist,
+      trailStrength: presetTrailStrength,
+      trailColor: presetTrailColor,
+      effectiveAlpha,
+      upX,
+      upY,
+      rightX,
+      rightY,
+      worldScale: scale
+    });
+
     this._updateElevationPlumb(groundX, groundY, standeeX, standeeY, planeResult.elevationAboveFloor, scale);
     this._updateSelectionRing(planeResult);
-    this._updateDirectionalShadow(sceneConfig, flags, planeResult, displayW, displayH, floatY + hopY, mirrorSign);
-    this._updateReflection(timeSec, planeResult, flags, groundX, groundY, scaleX, scaleY, mirrorSign, flipScaleX, totalLiftPx, rollRad, upX, upY);
+    this._updateDirectionalShadow(sceneConfig, flags, planeResult, displayW, displayH, floatY + hopY + presetOffY, mirrorSign);
+    this._updateReflection(timeSec, planeResult, flags, groundX + rightX * presetOffX, groundY + rightY * presetOffX, scaleX * presetSX, scaleY * presetSY, mirrorSign, flipScaleX, totalLiftPx, rollRad, upX, upY);
     this._updateTokenHitArea(displayW, displayH, totalLiftPx);
   }
 
@@ -498,6 +624,7 @@ export class CutoutActor {
     const hovered = Boolean(this.token?.hover);
     if ((!controlled && !hovered) || !planeResult?.plane?.valid) {
       g.visible = false;
+      this._lastRingSig = "";
       return;
     }
 
@@ -505,9 +632,14 @@ export class CutoutActor {
     const worldW = Math.max(0.5, Number(plane.data.worldWidth) || 10);
     const worldH = Math.max(0.5, Number(plane.data.worldHeight) || 12);
     const rSq = Math.max(0.42, Math.max(Number(this.token.document?.width) || 1, Number(this.token.document?.height) || 1) * 0.45);
-    const color = controlled ? 0xfbbf24 : 0x38bdf8;
+    const sig = `${plane.id}:${controlled ? 1 : 0}:${hovered ? 1 : 0}:${Math.round(planeResult.u * 200)}:${Math.round(planeResult.v * 200)}:${worldW}:${worldH}:${plane.corners[0].x},${plane.corners[0].y}`;
 
     g.visible = true;
+    this.shadowContainer.visible = true;
+    if (sig === this._lastRingSig) return;
+    this._lastRingSig = sig;
+
+    const color = controlled ? 0xfbbf24 : 0x38bdf8;
     g.clear();
     g.lineStyle(controlled ? 2.8 : 2, color, controlled ? 0.95 : 0.7);
     g.beginFill(color, controlled ? 0.16 : 0.08);
@@ -523,8 +655,6 @@ export class CutoutActor {
       else g.lineTo(pt.x, pt.y);
     }
     g.endFill();
-    // ensure shadow container stays visible so selection ring shows even if sun shadows are toggled off
-    this.shadowContainer.visible = true;
   }
 
   _easeOutBounceSubtle(t) {
@@ -585,20 +715,129 @@ export class CutoutActor {
     uvBuf.update();
   }
 
-  _updateCutoutShader(dtSec, timeSec, sceneConfig, flags, planeResult, groundX, groundY) {
+  _updateGhostTrail({
+    dtSec,
+    timeSec,
+    tex,
+    standeeX,
+    standeeY,
+    scaleX,
+    scaleY,
+    rotation,
+    footAnchorY,
+    dx,
+    dy,
+    frameDist,
+    trailStrength,
+    trailColor,
+    effectiveAlpha,
+    upX,
+    upY,
+    rightX,
+    rightY,
+    worldScale
+  }) {
+    const canSpawn = trailStrength > 0.02
+      && effectiveAlpha > 0.05
+      && this.proneProgress < 0.5
+      && tex
+      && tex !== PIXI.Texture.EMPTY;
+
+    if (!canSpawn && !this._trailSlots.length) {
+      this.trailLayer.visible = false;
+      return;
+    }
+
+    if (canSpawn) {
+      const moving = frameDist > 1.2;
+      this._trailSpawnCd -= dtSec;
+      if (this._trailSpawnCd <= 0) {
+        this._trailSpawnCd = moving ? 0.036 : 0.095;
+        let slot = this._trailSlots.find((s) => !s.sprite.visible);
+        if (!slot && this._trailSlots.length < MAX_TRAIL_SLOTS) {
+          const sprite = new PIXI.Sprite(tex);
+          sprite.visible = false;
+          this.trailLayer.addChild(sprite);
+          slot = { sprite, age: 0, life: 0.4, vx: 0, vy: 0, baseAlpha: 0, baseSX: 1, baseSY: 1 };
+          this._trailSlots.push(slot);
+        }
+        if (!slot) {
+          slot = this._trailSlots.reduce((a, b) => (a.age / a.life >= b.age / b.life ? a : b));
+        }
+
+        const ws = Math.max(0.35, Math.min(2.0, worldScale || 1));
+        let vx = 0;
+        let vy = 0;
+        if (moving) {
+          const inv = 1 / Math.max(1e-4, frameDist);
+          vx = (-dx * inv * 22 + upX * 8) * ws;
+          vy = (-dy * inv * 22 + upY * 8) * ws;
+        } else {
+          // Idle aura peels alternating dark silhouettes sideways and slightly upward.
+          const side = Math.sin(timeSec * 5.2 + this._trailIdlePhase) >= 0 ? 1 : -1;
+          const drift = (20 + 14 * trailStrength) * ws;
+          vx = rightX * side * drift + upX * 12 * ws;
+          vy = rightY * side * drift + upY * 12 * ws;
+        }
+
+        slot.sprite.texture = tex;
+        slot.sprite.anchor.set(0.5, footAnchorY);
+        slot.sprite.position.set(standeeX, standeeY);
+        slot.sprite.rotation = rotation;
+        slot.baseSX = scaleX;
+        slot.baseSY = scaleY;
+        slot.sprite.scale.set(scaleX, scaleY);
+        slot.sprite.tint = rgbArrayToInt(hexToRgbArray(trailColor, [0.07, 0.06, 0.16]));
+        slot.baseAlpha = Math.min(0.84, trailStrength * (moving ? 0.78 : 0.62)) * effectiveAlpha;
+        slot.sprite.alpha = slot.baseAlpha;
+        slot.sprite.visible = true;
+        slot.age = 0;
+        slot.life = moving ? 0.42 : 0.36;
+        slot.vx = vx;
+        slot.vy = vy;
+      }
+    }
+
+    let anyAlive = false;
+    for (let i = 0; i < this._trailSlots.length; i++) {
+      const slot = this._trailSlots[i];
+      if (!slot.sprite.visible) continue;
+      slot.age += dtSec;
+      if (slot.age >= slot.life) {
+        slot.sprite.visible = false;
+        continue;
+      }
+      anyAlive = true;
+      const t = slot.age / slot.life;
+      const fade = (1 - t) * (1 - t);
+      const grow = 1 + t * 0.065;
+      slot.sprite.alpha = slot.baseAlpha * fade;
+      slot.sprite.scale.set(slot.baseSX * grow, slot.baseSY * grow);
+      slot.sprite.position.set(
+        slot.sprite.position.x + slot.vx * dtSec,
+        slot.sprite.position.y + slot.vy * dtSec
+      );
+    }
+    this.trailLayer.visible = anyAlive;
+  }
+
+  _updateCutoutShader(dtSec, timeSec, sceneConfig, flags, planeResult, groundX, groundY, extraFlash = 0, effectiveAlpha = this.fadeAlpha, swayAmp = 0, swaySpeed = 1) {
     const defaults = sceneConfig.cutoutDefaults;
     const depthFx = computeDepthEffects(planeResult.depth, sceneConfig.atmosphere);
+    const combinedFlash = Math.min(1.0, Math.max(this.hitFlash, extraFlash));
+    const scaledSwayAmp = Math.abs(swayAmp) > 0.05
+      ? swayAmp * Math.max(0.35, Math.min(1.8, planeResult.scale)) * (1 - this.proneProgress)
+      : 0;
 
     const boilOn = flags.boilLines === "on" || (flags.boilLines !== "off" && Boolean(defaults?.boilEnabled));
     const borderOn = flags.paperBorder === "on" || (flags.paperBorder !== "off" && Boolean(defaults?.paperBorderEnabled));
     const ambientOn = Boolean(sceneConfig.ambientSampling?.enabled);
-    const needCutout = borderOn || boilOn || ambientOn || depthFx.hazeAmount > 0.005 || this.hitFlash > 0.005;
+    const needCutout = borderOn || boilOn || ambientOn || depthFx.hazeAmount > 0.005 || combinedFlash > 0.005 || Math.abs(scaledSwayAmp) > 0.05;
     const needBlur = depthFx.blurRadius > 0.2;
 
     this._syncCutoutFilterAttachments(needCutout, needBlur);
     if (needBlur && this.dofBlurFilter) this.dofBlurFilter.blur = depthFx.blurRadius;
     if (!needCutout || !this.cutoutFilter) {
-      // fallback tint if custom shader disabled or rejected by gpu driver
       this.sprite.tint = ambientOn ? rgbArrayToInt(this.currentAmbient) : 0xffffff;
       return;
     }
@@ -623,10 +862,11 @@ export class CutoutActor {
     u.uBorderWidth = borderW;
     u.uBorderColor[0] = borderRgb[0]; u.uBorderColor[1] = borderRgb[1]; u.uBorderColor[2] = borderRgb[2];
 
-    // pad filter bounds or boiling lines get chopped off
-    this.cutoutFilter.padding = Math.ceil((borderOn ? borderW : 0) + (boilOn ? boilInt * 2.5 : 0) + 4);
+    u.uSwayAmp = scaledSwayAmp;
+    u.uSwaySpeed = Math.max(0.15, Number(swaySpeed) || 1.0);
+    // Keep enough filter padding so waving top corners never clip against the filter frame.
+    this.cutoutFilter.padding = Math.ceil((borderOn ? borderW : 0) + (boilOn ? boilInt * 2.5 : 0) + Math.abs(scaledSwayAmp) + 6);
 
-    // 10hz ambient sample when chilling, instant when moving
     if (ambientOn) {
       if (Math.hypot(groundX - this._ambientLastX, groundY - this._ambientLastY) > 2 || (timeSec - this._ambientLastSampleTime) >= 0.1) {
         this._ambientLastSampleTime = timeSec;
@@ -656,8 +896,8 @@ export class CutoutActor {
     const hzRgb = hexToRgbArray(sceneConfig.atmosphere?.horizonColor || "#9eb4c8", [0.62, 0.71, 0.78]);
     u.uHorizonColor[0] = hzRgb[0]; u.uHorizonColor[1] = hzRgb[1]; u.uHorizonColor[2] = hzRgb[2];
     u.uHazeAmount = depthFx.hazeAmount;
-    u.uHitFlash = this.hitFlash;
-    u.uFadeAlpha = this.fadeAlpha;
+    u.uHitFlash = combinedFlash;
+    u.uFadeAlpha = effectiveAlpha;
   }
 
   _updateElevationPlumb(groundX, groundY, standeeX, standeeY, elevationAboveFloor, scale) {
@@ -665,9 +905,14 @@ export class CutoutActor {
     const dist = Math.hypot(groundX - standeeX, groundY - standeeY);
     if (elevationAboveFloor <= 0.5 || dist < 14 || this.fadeAlpha <= 0.05) {
       g.visible = false;
+      this._lastPlumbSig = "";
       return;
     }
+    const sig = `${Math.round(groundX)}:${Math.round(groundY)}:${Math.round(standeeX)}:${Math.round(standeeY)}:${Math.round(scale * 50)}:${Math.round(this.fadeAlpha * 20)}`;
     g.visible = true;
+    if (sig === this._lastPlumbSig) return;
+    this._lastPlumbSig = sig;
+
     g.clear();
     const dash = Math.max(4, 7 * scale);
     const dx = (groundX - standeeX) / dist;
@@ -824,7 +1069,6 @@ export class CutoutActor {
     this.destroyed = true;
     this.suppressNativeMesh(false);
 
-    // clear filter refs manually or pixi v7 leaks webgl shit on scene swap
     this.sprite.filters = null;
     if (this.proneMesh) this.proneMesh.filters = null;
     if (this.shadowMesh) this.shadowMesh.filters = null;
@@ -834,6 +1078,7 @@ export class CutoutActor {
     this.shadowContainer.parent?.removeChild(this.shadowContainer);
     this.reflectionContainer.parent?.removeChild(this.reflectionContainer);
 
+    this._trailSlots = [];
     this.standeeContainer.destroy({ children: true });
     this.shadowContainer.destroy({ children: true });
     this.reflectionContainer.destroy({ children: true });

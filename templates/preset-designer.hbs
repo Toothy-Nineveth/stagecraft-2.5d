@@ -1,0 +1,115 @@
+<div class="stagecraft-designer-shell">
+  <header class="stagecraft-designer-bar">
+    <div class="stagecraft-plane-pills">
+      {{#each presets}}
+        <button type="button" class="stagecraft-plane-pill" data-action="selectPreset" data-preset-id="{{id}}" aria-pressed="{{selected}}">
+          <span>{{name}}</span>
+        </button>
+      {{/each}}
+    </div>
+    <div class="stagecraft-mini-actions">
+      <button type="button" class="stagecraft-icon-btn" data-action="newPreset" aria-label="New preset" title="New preset"><i class="fa-solid fa-plus" aria-hidden="true"></i></button>
+      <button type="button" class="stagecraft-icon-btn" data-action="duplicatePreset" aria-label="Duplicate preset" title="Duplicate"><i class="fa-solid fa-copy" aria-hidden="true"></i></button>
+      {{#if canDelete}}
+        <button type="button" class="stagecraft-icon-btn stagecraft-danger-btn" data-action="deletePreset" aria-label="Delete preset" title="Delete"><i class="fa-solid fa-trash-can" aria-hidden="true"></i></button>
+      {{/if}}
+      <button type="button" class="stagecraft-icon-btn" data-action="resetDefaults" aria-label="Reset defaults" title="Reset default presets"><i class="fa-solid fa-rotate-left" aria-hidden="true"></i></button>
+    </div>
+  </header>
+
+  <div class="stagecraft-designer-body">
+    <div class="stagecraft-preview-card">
+      <canvas class="stagecraft-preset-preview" aria-label="Live animation preview"></canvas>
+      <div class="stagecraft-action-row">
+        <button type="button" class="stagecraft-btn" data-action="replayPreview"><i class="fa-solid fa-play" aria-hidden="true"></i><span>Replay</span></button>
+        <button type="button" class="stagecraft-btn stagecraft-btn-accent" data-action="testOnToken"><i class="fa-solid fa-person-walking" aria-hidden="true"></i><span>Test on Token</span></button>
+        <button type="button" class="stagecraft-btn" data-action="rollFiveCodes" title="Generate 5 random presets & Patreon share codes"><i class="fa-solid fa-dice" aria-hidden="true"></i><span>Roll 5 Codes</span></button>
+      </div>
+    </div>
+
+    <div class="stagecraft-card">
+      <div class="stagecraft-grid-4">
+        <label class="stagecraft-mini-field">
+          <span>Name</span>
+          <input type="text" data-preset-prop="name" value="{{active.name}}">
+        </label>
+        <label class="stagecraft-mini-field">
+          <span>Trigger</span>
+          <select data-preset-prop="trigger">
+            {{#each triggers}}
+              <option value="{{value}}" {{#if selected}}selected{{/if}}>{{label}}</option>
+            {{/each}}
+          </select>
+        </label>
+        <label class="stagecraft-mini-field">
+          <span>Easing</span>
+          <select data-preset-prop="easing">
+            {{#each easings}}
+              <option value="{{value}}" {{#if selected}}selected{{/if}}>{{label}}</option>
+            {{/each}}
+          </select>
+        </label>
+        <label class="stagecraft-mini-field">
+          <span>Ms</span>
+          <input type="number" data-preset-prop="durationMs" min="150" max="6500" step="50" value="{{active.durationMs}}">
+        </label>
+      </div>
+
+      <label class="stagecraft-check-row">
+        <input type="checkbox" data-preset-prop="loop" {{#if active.loop}}checked{{/if}}>
+        <span>Loop continuously</span>
+      </label>
+
+      <div class="stagecraft-grid-4 stagecraft-fx-grid">
+        <label class="stagecraft-mini-field">
+          <span>Wind Sway</span>
+          <input type="number" data-fx-prop="swayAmp" min="0" max="28" step="0.5" value="{{active.fx.swayAmp}}" aria-label="Paper wind sway amplitude">
+        </label>
+        <label class="stagecraft-mini-field">
+          <span>Sway Spd</span>
+          <input type="number" data-fx-prop="swaySpeed" min="0.15" max="4" step="0.05" value="{{active.fx.swaySpeed}}" aria-label="Paper wind sway speed">
+        </label>
+        <label class="stagecraft-mini-field">
+          <span>Afterimage</span>
+          <input type="number" data-fx-prop="trailStrength" min="0" max="1" step="0.05" value="{{active.fx.trailStrength}}" aria-label="Afterimage trail strength">
+        </label>
+        <label class="stagecraft-mini-field">
+          <span>Tint</span>
+          <input type="color" data-fx-prop="trailColor" value="{{active.fx.trailColor}}" aria-label="Afterimage tint color">
+        </label>
+      </div>
+
+      <div class="stagecraft-channel-list">
+        {{#each channels}}
+          <div class="stagecraft-channel-row">
+            <span class="stagecraft-ch-name">{{label}}</span>
+            <select data-ch-key="{{key}}" data-ch-prop="wave" aria-label="{{label}} wave">
+              {{#each waves}}
+                <option value="{{value}}" {{#if selected}}selected{{/if}}>{{label}}</option>
+              {{/each}}
+            </select>
+            <input type="number" data-ch-key="{{key}}" data-ch-prop="amp" min="{{min}}" max="{{max}}" step="{{step}}" value="{{amp}}" title="Amplitude" aria-label="{{label}} amplitude">
+            <input type="number" data-ch-key="{{key}}" data-ch-prop="freq" min="0.2" max="6.4" step="0.2" value="{{freq}}" title="Cycles" aria-label="{{label}} frequency">
+          </div>
+        {{/each}}
+      </div>
+    </div>
+
+    <div class="stagecraft-card">
+      <div class="stagecraft-row-inline">
+        <input type="text" class="stagecraft-code-field" data-share-code="true" value="{{shareCode}}" readonly aria-label="Shareable install code">
+        <button type="button" class="stagecraft-btn stagecraft-btn-accent" data-action="copyCode"><i class="fa-solid fa-clipboard" aria-hidden="true"></i><span>Copy Code</span></button>
+      </div>
+
+      {{#if batchOutput}}
+        <textarea class="stagecraft-code-area" rows="5" readonly aria-label="Generated batch of 5 codes">{{batchOutput}}</textarea>
+      {{/if}}
+
+      <textarea class="stagecraft-code-area" rows="3" data-install-input="true" placeholder="Paste SC25-XXXX-XXXX-XXXX-XXXX codes (one or multiple lines) or JSON..."></textarea>
+      <div class="stagecraft-row-inline">
+        <button type="button" class="stagecraft-btn stagecraft-btn-accent" data-action="installCodes"><i class="fa-solid fa-download" aria-hidden="true"></i><span>Install Code(s)</span></button>
+        <p class="stagecraft-status-msg" role="status">{{statusMessage}}</p>
+      </div>
+    </div>
+  </div>
+</div>

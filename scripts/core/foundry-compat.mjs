@@ -1,5 +1,3 @@
-// foundry v13+ namespace duct tape + headless test fallbacks
-
 export function getApplicationV2() {
   return globalThis.foundry?.applications?.api?.ApplicationV2 ?? class MockApplicationV2 {};
 }
@@ -13,7 +11,6 @@ export function getDialogV2() {
 }
 
 export function getFilePickerClass() {
-  // global FilePicker is deprecated in v13, grab the real one first
   return globalThis.foundry?.applications?.apps?.FilePicker?.implementation
     ?? globalThis.foundry?.applications?.apps?.FilePicker
     ?? globalThis.FilePicker
@@ -33,7 +30,7 @@ export async function loadTextureSafe(src) {
     if (globalThis.PIXI?.Assets?.load) return await globalThis.PIXI.Assets.load(src);
     return globalThis.PIXI?.Texture?.from?.(src) ?? null;
   } catch (err) {
-    console.warn(`[stagecraft-25d] texture ate shit "${src}":`, err);
+    console.warn(`[stagecraft-25d] Failed to load texture "${src}":`, err);
     return null;
   }
 }
@@ -103,6 +100,29 @@ export function getSceneRect() {
   };
 }
 
+export function clientToCanvasCoords(clientX, clientY) {
+  if (typeof globalThis.canvas?.canvasCoordinatesFromClient === "function") {
+    return globalThis.canvas.canvasCoordinatesFromClient({ x: clientX, y: clientY });
+  }
+  const view = globalThis.canvas?.app?.view ?? (typeof document !== "undefined" ? document.getElementById("board") : null);
+  const rect = view?.getBoundingClientRect?.() ?? { left: 0, top: 0 };
+  if (globalThis.canvas?.stage?.worldTransform && globalThis.PIXI?.Point) {
+    const local = globalThis.canvas.stage.worldTransform.applyInverse(new PIXI.Point(clientX - rect.left, clientY - rect.top));
+    return { x: local.x, y: local.y };
+  }
+  return { x: clientX - rect.left, y: clientY - rect.top };
+}
+
+export function getCanvasZoom() {
+  return Math.max(0.15, Number(globalThis.canvas?.stage?.scale?.x) || 1);
+}
+
+export function isTypingTarget(el) {
+  if (!el) return false;
+  const tag = el.tagName?.toUpperCase();
+  return tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT" || Boolean(el.isContentEditable);
+}
+
 export async function ensureUploadDirectory(dirPath, source = "data") {
   const FP = getFilePickerClass();
   if (!FP) return;
@@ -112,8 +132,6 @@ export async function ensureUploadDirectory(dirPath, source = "data") {
     try {
       await FP.createDirectory(source, dirPath, {});
     } catch {
-      // folder probably already exists, whatever
-      // what?
     }
   }
 }
@@ -142,8 +160,6 @@ export function isTokenProne(token, tokenFlags = null) {
     try {
       if (doc.hasStatusEffect(proneId) || doc.hasStatusEffect("prone")) return true;
     } catch {
-      // weird custom system threw, keep checking effects
-      // we already fixed this right
     }
   }
 

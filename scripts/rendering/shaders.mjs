@@ -1,6 +1,5 @@
-// pixi v7 webgl shaders — DO NOT share uniforms w/ vertex shader or ANGLE fails link on precision mismatch!!
-// pass vPixelSize as varying + validate link against live gl so tokens can NEVER silently vanish again
-
+// PixiJS v7 WebGL filters: pass inputSize.zw via vPixelSize varying so fragment shaders never redeclare
+// vertex uniforms (avoids ANGLE highp/mediump link failures) and always use inputClamp instead of legacy filterClamp.
 import { REFLECTION_TYPES } from "../core/constants.mjs";
 
 const _shaderValidationCache = new Map();
@@ -29,7 +28,6 @@ export function rgbArrayToInt(rgb) {
   return (r << 16) | (g << 8) | b;
 }
 
-// explicit vertex shader passes vPixelSize so fragment NEVER declares inputSize (kills ANGLE precision link errors dead)
 export const STAGE_FILTER_VERTEX = /* glsl */ `precision highp float;
 
 attribute vec2 aVertexPosition;
@@ -82,6 +80,9 @@ uniform float uHazeAmount;
 uniform float uHitFlash;
 uniform float uFadeAlpha;
 
+uniform float uSwayAmp;
+uniform float uSwaySpeed;
+
 float scHash21(vec2 p) {
   p = fract(p * vec2(123.34, 456.21));
   p += dot(p, p + 45.32);
@@ -107,7 +108,6 @@ void main(void) {
   vec2 pxSize = vPixelSize;
   vec2 normUV = (vTextureCoord - inputClamp.xy) / max(vec2(0.0001), inputClamp.zw - inputClamp.xy);
 
-  // stepped time for hand-drawn line boil wobble
   float qStep = floor(uTime * max(1.0, uBoilFps));
   vec2 boilOffset = vec2(0.0);
   float edgeJitter = 1.0;
@@ -121,9 +121,17 @@ void main(void) {
   }
 
   vec2 sampleUV = vTextureCoord + boilOffset * 0.45;
+  if (abs(uSwayAmp) > 0.05) {
+    // Feet stay pinned at normUV.y = 1 while upper cutout flexes organically like paper in the wind.
+    float pin = pow(max(0.0001, clamp(1.0 - normUV.y, 0.0, 1.0)), 1.65);
+    float spd = max(0.15, uSwaySpeed);
+    float wave = sin(uTime * spd * 6.28318 + normUV.y * 3.2) * 0.72
+               + sin(uTime * spd * 11.3 - normUV.y * 5.0) * 0.28;
+    sampleUV.x += wave * uSwayAmp * pin * pxSize.x;
+    sampleUV.y += abs(wave) * abs(uSwayAmp) * 0.14 * pin * pxSize.y;
+  }
   vec4 base = sampleClamped(sampleUV);
 
-  // un-premultiply or borders get gross black halos
   float alpha = base.a;
   vec3 outRgb = alpha > 0.001 ? (base.rgb / alpha) : vec3(0.0);
   float outAlpha = alpha;
@@ -227,7 +235,6 @@ void main(void) {
   vec2 uv = vTextureCoord;
 
   float maskFactor = 1.0;
-  // keep >0 or angle/d3d11 shits NaNs on pow(0)
   float yFadeBase = max(0.0001, clamp(1.0 - normUV.y, 0.0, 1.0));
   float distFade = pow(yFadeBase, 1.25);
 
@@ -280,7 +287,7 @@ void main(void) {
 }
 `;
 
-// pre-flight gl link check once per shader so a cursed driver falls back instead of invisibility
+// Pre-flight compile/link check against live WebGL so rejected shaders fall back cleanly instead of hiding tokens.
 export function validateFilterShaders(name, vertSrc, fragSrc, glOverride = null) {
   const gl = glOverride ?? globalThis.canvas?.app?.renderer?.gl ?? null;
   if (!gl || typeof gl.createProgram !== "function") return true;
@@ -294,7 +301,7 @@ export function validateFilterShaders(name, vertSrc, fragSrc, glOverride = null)
     gl.shaderSource(vs, vertSrc);
     gl.compileShader(vs);
     if (!gl.getShaderParameter(vs, gl.COMPILE_STATUS)) {
-      console.error(`[stagecraft-25d] ${name} vertex shader ate shit:`, gl.getShaderInfoLog(vs));
+      console.error(`[stagecraft-25d] ${name} vertex shader compile failed:`, gl.getShaderInfoLog(vs));
       _shaderValidationCache.set(cacheKey, false);
       return false;
     }
@@ -303,7 +310,7 @@ export function validateFilterShaders(name, vertSrc, fragSrc, glOverride = null)
     gl.shaderSource(fs, fragSrc);
     gl.compileShader(fs);
     if (!gl.getShaderParameter(fs, gl.COMPILE_STATUS)) {
-      console.error(`[stagecraft-25d] ${name} fragment shader ate shit:`, gl.getShaderInfoLog(fs));
+      console.error(`[stagecraft-25d] ${name} fragment shader compile failed:`, gl.getShaderInfoLog(fs));
       _shaderValidationCache.set(cacheKey, false);
       return false;
     }
@@ -313,7 +320,7 @@ export function validateFilterShaders(name, vertSrc, fragSrc, glOverride = null)
     gl.attachShader(prog, fs);
     gl.linkProgram(prog);
     if (!gl.getProgramParameter(prog, gl.LINK_STATUS)) {
-      console.error(`[stagecraft-25d] ${name} program link ate shit:`, gl.getProgramInfoLog(prog));
+      console.error(`[stagecraft-25d] ${name} shader program link failed:`, gl.getProgramInfoLog(prog));
       _shaderValidationCache.set(cacheKey, false);
       return false;
     }
@@ -321,7 +328,7 @@ export function validateFilterShaders(name, vertSrc, fragSrc, glOverride = null)
     _shaderValidationCache.set(cacheKey, true);
     return true;
   } catch (err) {
-    console.error(`[stagecraft-25d] ${name} gl check blew up:`, err);
+    console.error(`[stagecraft-25d] ${name} shader validation failed:`, err);
     _shaderValidationCache.set(cacheKey, false);
     return false;
   } finally {
@@ -368,7 +375,9 @@ export function createPaperCutoutFilter() {
     uHorizonColor: new Float32Array([0.62, 0.71, 0.78]),
     uHazeAmount: 0.0,
     uHitFlash: 0.0,
-    uFadeAlpha: 1.0
+    uFadeAlpha: 1.0,
+    uSwayAmp: 0.0,
+    uSwaySpeed: 1.0
   });
   f.padding = 12;
   return f;

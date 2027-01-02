@@ -1,5 +1,4 @@
-// capture-phase dom dragging on #board so foundry's box-select can't steal our handles rahhhh
-
+// Capture-phase pointer handling on #board intercepts editor handle drags before Foundry's box-select runs.
 import { EDITOR_MODES } from "../core/constants.mjs";
 import {
   createDefaultOcclusionMask,
@@ -7,7 +6,7 @@ import {
   getSceneConfig,
   saveSceneConfig
 } from "../core/scene-data.mjs";
-import { deepCloneSafe, getSceneRect } from "../core/foundry-compat.mjs";
+import { clientToCanvasCoords, deepCloneSafe, getCanvasZoom, getSceneRect } from "../core/foundry-compat.mjs";
 import { isQuadConvex } from "../math/homography.mjs";
 import { resolveTokenPlane } from "../math/plane-solver.mjs";
 import { hexToRgbArray, rgbArrayToInt } from "../rendering/shaders.mjs";
@@ -15,23 +14,6 @@ import { buildInfiniteGridSegments } from "../rendering/tactical-projector.mjs";
 import { computeCalibratedGridFromSpan, formatDistanceSpan } from "../ui/studio-app.mjs";
 
 const HIT_RADIUS_SCREEN_PX = 22;
-
-function clientToCanvasCoords(clientX, clientY) {
-  if (typeof canvas?.canvasCoordinatesFromClient === "function") {
-    return canvas.canvasCoordinatesFromClient({ x: clientX, y: clientY });
-  }
-  const view = canvas?.app?.view ?? (typeof document !== "undefined" ? document.getElementById("board") : null);
-  const rect = view?.getBoundingClientRect?.() ?? { left: 0, top: 0 };
-  if (canvas?.stage?.worldTransform) {
-    const local = canvas.stage.worldTransform.applyInverse(new PIXI.Point(clientX - rect.left, clientY - rect.top));
-    return { x: local.x, y: local.y };
-  }
-  return { x: clientX - rect.left, y: clientY - rect.top };
-}
-
-function getCanvasZoom() {
-  return Math.max(0.15, Number(canvas?.stage?.scale?.x) || 1);
-}
 
 export class StageCanvasEditor {
   constructor(controller) {
@@ -77,7 +59,6 @@ export class StageCanvasEditor {
 
     this._boardEl = (typeof document !== "undefined" ? document.getElementById("board") : null) ?? canvas?.app?.view ?? null;
     if (this._boardEl) {
-      // capture: true or foundry eats the click before we ever see it
       this._boardEl.addEventListener("pointerdown", this._onPointerDown, { capture: true });
       globalThis.window?.addEventListener("pointermove", this._onPointerMove, { capture: true });
       globalThis.window?.addEventListener("pointerup", this._onPointerUp, { capture: true });
@@ -164,17 +145,18 @@ export class StageCanvasEditor {
       const activeId = this.selectedPlaneId || cfg?.planes?.[0]?.id;
       const planeData = cfg?.planes?.find((p) => p.id === activeId) ?? cfg?.planes?.[0];
       const gridDist = Math.max(0.5, Number(canvas?.scene?.grid?.distance) || 5);
-      const units = canvas?.scene?.grid?.units || "ft";
+      const units = String(canvas?.scene?.grid?.units || "ft").replaceAll("&", "&amp;").replaceAll('"', "&quot;").replaceAll("<", "&lt;").replaceAll(">", "&gt;");
       const curSpan = Math.round((Number(planeData?.worldWidth) || 8) * gridDist * 10) / 10;
       const maxSpan = Math.max(gridDist * 40, Math.ceil(curSpan * 1.5));
       const stepSpan = Math.max(1, Number((gridDist * 0.5).toFixed(1)));
-      const formatted = formatDistanceSpan(planeData?.worldWidth || 8, gridDist, units);
+      const formatted = formatDistanceSpan(planeData?.worldWidth || 8, gridDist, canvas?.scene?.grid?.units || "ft");
+      const safeFormatted = formatted.replaceAll("&", "&amp;").replaceAll('"', "&quot;").replaceAll("<", "&lt;").replaceAll(">", "&gt;");
       spanHtml = `
         <span class="stagecraft-hud-sep" aria-hidden="true"></span>
         <label class="stagecraft-hud-scale" title="Slide to set how many ${units} the floor calibration bar spans">
           <span>Scale</span>
-          <input type="range" class="stagecraft-hud-range" min="${gridDist}" max="${maxSpan}" step="${stepSpan}" value="${curSpan}" aria-label="Calibration width in ${units}" aria-valuetext="${formatted}">
-          <output class="stagecraft-hud-val">${formatted}</output>
+          <input type="range" class="stagecraft-hud-range" min="${gridDist}" max="${maxSpan}" step="${stepSpan}" value="${curSpan}" aria-label="Calibration width in ${units}" aria-valuetext="${safeFormatted}">
+          <output class="stagecraft-hud-val">${safeFormatted}</output>
         </label>
       `;
     }
@@ -1103,6 +1085,9 @@ export class StageCanvasEditor {
         if (match) { d.mask.depthV = Number(match.v.toFixed(4)); d.mask.planeId = match.planeId; }
       } else if (d.type === "cutout-move") {
         const newX = Math.round(pos.x - d.offsetX), newY = Math.round(pos.y - d.offsetY);
+        if (d.mask.depthX !== null && d.mask.depthX !== undefined && d.mask.depthX !== "") {
+          d.mask.depthX = Math.round(Number(d.mask.depthX) + (newX - d.mask.bounds.x));
+        }
         d.mask.depthY = Math.round((Number(d.mask.depthY) || 500) + (newY - d.mask.bounds.y));
         d.mask.bounds.x = newX;
         d.mask.bounds.y = newY;
@@ -1231,6 +1216,7 @@ export class StageCanvasEditor {
       name: `Mask ${(draft.occlusionMasks?.length ?? 0) + 1}`,
       mode: "polygon",
       planeId: match?.planeId ?? draft.planes[0]?.id ?? "",
+      depthX: Math.round(avgX),
       depthY: Math.round(maxY),
       depthV: match ? Number(match.v.toFixed(4)) : 0.65,
       polygon: pts

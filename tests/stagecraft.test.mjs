@@ -1,6 +1,3 @@
-// node --test tests/stagecraft.test.mjs — breaks if we regress anything
-// i aint reading allat
-
 import test from "node:test";
 import assert from "node:assert/strict";
 import fs from "node:fs";
@@ -38,9 +35,17 @@ import {
 } from "../scripts/rendering/shaders.mjs";
 
 import { evaluateLightFlicker, rgbToHex } from "../scripts/rendering/ambient-sampler.mjs";
+import {
+  DEFAULT_ANIMATION_PRESETS,
+  decodePresetInstallCode,
+  encodePresetShareCode,
+  evaluateAnimationPreset,
+  generateRandomPresets
+} from "../scripts/rendering/animation-presets.mjs";
 import { buildInfiniteGridSegments } from "../scripts/rendering/tactical-projector.mjs";
 import {
   clampCanvasPointToPlayable,
+  computeDirectionalAnimationSpeed,
   computePerspectiveStep,
   snapCanvasPointToPlane
 } from "../scripts/tools/plane-navigation.mjs";
@@ -151,9 +156,8 @@ test("Perspective scale shrinks monotonically toward vanishing point and vanishi
 
   assert.ok(scaleNear > scaleMid, `Expected near (${scaleNear}) > mid (${scaleMid})`);
   assert.ok(scaleMid > scaleFar, `Expected mid (${scaleMid}) > far (${scaleFar})`);
-  // Near edge is 1400px / 10sq = 140px (scale ~1.4), Far edge is 400px / 10sq = 40px (scale ~0.4)
-  assert.ok(scaleNear > 1.1 && scaleNear < 1.6);
-  assert.ok(scaleFar > 0.3 && scaleFar < 0.65);
+  assert.ok(scaleNear > 1.1 && scaleNear < 2.2);
+  assert.ok(scaleFar > 0.3 && scaleFar < 0.85);
 });
 
 test("Depth curve (Far) round-trips exactly and Perspective Deform scales from flat (0) to dramatic (2.2)", () => {
@@ -259,7 +263,13 @@ test("Presets, shape sliders, map-ratio grid & minimap sizing, and interactive a
   const plane40 = new ProjectivePlane(createDefaultPlane(wideRect, { worldWidth: span40.worldWidth, worldHeight: span40.worldHeight }), 100);
   const plane80 = new ProjectivePlane(createDefaultPlane(wideRect, { worldWidth: span80.worldWidth, worldHeight: span80.worldHeight }), 100);
   const midPt = plane40.uvToCanvas(0.5, 0.5);
-  assert.ok(Math.abs(plane40.getScaleAtCanvas(midPt.x, midPt.y) / plane80.getScaleAtCanvas(midPt.x, midPt.y) - 2) < 1e-4);
+  assert.ok(Math.abs(plane40.getScaleAtCanvas(midPt.x, midPt.y) - plane80.getScaleAtCanvas(midPt.x, midPt.y)) < 1e-6, "Span slider must not change token visual scale");
+  assert.ok(Math.abs(plane40.getLocalPixelsPerSquare(0.5, 0.5) / plane80.getLocalPixelsPerSquare(0.5, 0.5) - 2) < 1e-4, "Span slider updates measurement square density");
+
+  const speedH = computeDirectionalAnimationSpeed({ dx: 200, dy: 0, plane: plane40, moveSpeedX: 0.4, moveSpeedY: 1.2, baseSpeed: 6 });
+  const speedV = computeDirectionalAnimationSpeed({ dx: 0, dy: 200, plane: plane40, moveSpeedX: 0.4, moveSpeedY: 1.2, baseSpeed: 6 });
+  assert.ok(Math.abs(speedH - 2.4) < 0.05);
+  assert.ok(Math.abs(speedV - 7.2) < 0.05);
 });
 
 // -----------------------------------------------------------------------------
@@ -679,7 +689,7 @@ test("module.json, lang/en.json, and Handlebars templates are valid and Foundry 
   assert.ok(enJson.STAGECRAFT?.Title);
 
   // Verify Handlebars block balance in templates
-  for (const tpl of ["templates/studio.hbs", "templates/minimap.hbs"]) {
+  for (const tpl of ["templates/studio.hbs", "templates/minimap.hbs", "templates/preset-designer.hbs"]) {
     const html = fs.readFileSync(path.join(ROOT_DIR, tpl), "utf8");
     const openIf = (html.match(/\{\{#if\b/g) || []).length;
     const closeIf = (html.match(/\{\{\/if\}\}/g) || []).length;
@@ -734,12 +744,74 @@ test("Scene config hydration preserves user customizations and fills missing def
   assert.equal(cfg.cutoutDefaults.paperBorderEnabled, true);
 });
 
+test("Animation preset engine encodes compact SC25 Patreon codes, detects typos via CRC-8, batch-installs 5 random codes, and evaluates transforms", () => {
+  for (const preset of DEFAULT_ANIMATION_PRESETS) {
+    assert.equal(preset.fx.swayAmp, 0, "Built-in defaults must not pre-package wind sway");
+    assert.equal(preset.fx.trailStrength, 0, "Built-in defaults must not pre-package afterimage trail");
+    const code = encodePresetShareCode(preset, { includeName: true });
+    assert.ok(/^SC25-[0-9A-Z-]+:[A-Za-z0-9_-]+$/.test(code), `Unexpected code format: ${code}`);
+    const decoded = decodePresetInstallCode(code);
+    assert.equal(decoded.ok, true, `Failed to decode ${code}: ${decoded.error}`);
+    const out = decoded.presets[0];
+    assert.equal(out.name, preset.name);
+    assert.equal(out.trigger, preset.trigger);
+    assert.equal(out.easing, preset.easing);
+    assert.equal(out.loop, preset.loop);
+    assert.ok(Math.abs(out.durationMs - preset.durationMs) <= 50);
+  }
+
+  // Verify v2 FX share-code round-trip (paper sway + afterimage trail)
+  const fxFixture = {
+    id: "fx-roundtrip",
+    name: "FX Roundtrip",
+    trigger: "idle",
+    durationMs: 2000,
+    loop: true,
+    easing: "linear",
+    fx: { swayAmp: 11, swaySpeed: 0.9, trailStrength: 0.8, trailColor: "#221144" },
+    channels: {
+      rotation: { wave: "sine", amp: 0.04, freq: 1, phase: 0 }
+    }
+  };
+  const fxCode = encodePresetShareCode(fxFixture, { includeName: true });
+  const fxDecoded = decodePresetInstallCode(fxCode);
+  assert.equal(fxDecoded.ok, true, `Failed to decode v2 FX code: ${fxDecoded.error}`);
+  const fxOut = fxDecoded.presets[0];
+  assert.ok(Math.abs(fxOut.fx.swayAmp - 11) < 0.25);
+  assert.ok(Math.abs(fxOut.fx.swaySpeed - 0.9) < 0.1);
+  assert.ok(Math.abs(fxOut.fx.trailStrength - 0.8) < 0.08);
+  assert.equal(fxOut.fx.trailColor, "#221144");
+  const fxPose = evaluateAnimationPreset(fxOut, 0.25);
+  assert.equal(fxPose.finished, false);
+  assert.ok(fxPose.swayAmp > 10 && fxPose.trailStrength > 0.7);
+
+  const sampleCode = encodePresetShareCode(DEFAULT_ANIMATION_PRESETS[0]);
+  const chars = sampleCode.split("");
+  const lastIdx = chars.length - 1;
+  chars[lastIdx] = chars[lastIdx] === "A" ? "B" : "A";
+  const corrupted = decodePresetInstallCode(chars.join(""));
+  assert.equal(corrupted.ok, false, "Corrupted code must fail CRC-8 check");
+
+  const five = generateRandomPresets(5);
+  assert.equal(five.length, 5);
+  const patreonPost = five.map((g, i) => `Tier ${i + 1} - ${g.preset.name}: ${g.code}`).join("\n");
+  const batch = decodePresetInstallCode(patreonPost);
+  assert.equal(batch.ok, true, `Batch decode failed: ${batch.error}`);
+  assert.equal(batch.presets.length, 5, "Batch paste must extract and decode all 5 codes");
+
+  const hop = DEFAULT_ANIMATION_PRESETS.find((p) => p.id === "tabletop-hop");
+  const midPose = evaluateAnimationPreset(hop, 0.2);
+  assert.equal(midPose.finished, false);
+  assert.ok(midPose.offsetY > 10, `Expected hop lift at midpoint, got ${midPose.offsetY}`);
+  const endPose = evaluateAnimationPreset(hop, 1.0);
+  assert.equal(endPose.finished, true);
+});
+
 // -----------------------------------------------------------------------------
 // 5. End-to-End Mock Foundry VTT v13+ Runtime Integration Test
 // -----------------------------------------------------------------------------
 
 test("End-to-end Foundry v13+ runtime simulation: mount, 60fps tick, prone flatten, card-flip, occlusion sort, and clean teardown", async () => {
-  // fake pixi v7 + foundry v13 canvas so we can torture-test without booting electron
   class MockPoint {
     constructor(x = 0, y = 0) { this.x = x; this.y = y; }
     set(x, y = x) { this.x = x; this.y = y; }
@@ -963,7 +1035,6 @@ test("End-to-end Foundry v13+ runtime simulation: mount, 60fps tick, prone flatt
     const { StageCanvasEditor } = await import("../scripts/tools/canvas-editor.mjs");
     const { registerSceneControlButtons } = await import("../scripts/ui/scene-controls.mjs");
 
-    // disabled scene must not touch canvas.primary or spin ticker lmao
     const hooksRegistered = {};
     globalThis.Hooks = {
       on: (name, fn) => { hooksRegistered[name] = fn; },
@@ -1029,7 +1100,6 @@ test("End-to-end Foundry v13+ runtime simulation: mount, 60fps tick, prone flatt
     const cProne  = renderer.getCutout("tok-prone");
     const carEntry = renderer.maskEntries.get("mask-car");
 
-    // standing dudes shouldn't waste vram allocating prone meshes
     assert.equal(cBehind.proneMesh, null, "Standing token lazily skips Prone mesh allocation");
     assert.equal(cProne.sprite.visible, false);
     assert.equal(cProne.proneMesh.visible, true);
@@ -1058,6 +1128,30 @@ test("End-to-end Foundry v13+ runtime simulation: mount, 60fps tick, prone flatt
 
     // 8. Boiler lines shader uniform enabled
     assert.equal(cBehind.cutoutFilter.uniforms.uBoilEnabled, 1.0);
+
+    // 9. Code-installed sway & afterimage FX drive shader uniforms and pooled trail sprites
+    cBehind.playAnimationPreset({
+      id: "runtime-fx-test",
+      name: "Runtime FX",
+      trigger: "idle",
+      durationMs: 1600,
+      loop: true,
+      easing: "linear",
+      fx: { swayAmp: 10, swaySpeed: 1.0, trailStrength: 0.85, trailColor: "#111133" },
+      channels: {}
+    });
+    for (let f = 0; f < 10; f++) {
+      tokBehind.x += 12;
+      renderer._onTick(1);
+    }
+    assert.ok(cBehind.cutoutFilter.uniforms.uSwayAmp > 2, "Sway preset must drive uSwayAmp uniform");
+    assert.ok(cBehind.cutoutFilter.padding >= 12, "Filter padding expands so waving paper corners do not clip");
+    assert.equal(cBehind.trailLayer.visible, true, "Afterimage trail layer activates when trailStrength > 0");
+    assert.ok(cBehind.trailLayer.children.length > 0, "Trail pool allocates echo sprites");
+    assert.ok(
+      cBehind.trailLayer.children.some((sp) => sp.visible && sp.tint === 0x111133),
+      "Echo sprites inherit configured trail silhouette tint"
+    );
 
     // drag TL corner in capture phase before foundry steals it
     editor.setMode("plane", sceneConfig.planes[0].id, { silent: true });

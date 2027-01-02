@@ -486,6 +486,16 @@
               <label class="stagecraft-check-pill"><input type="checkbox" data-path="tacticalOverlay.projectRulerOnPlane" {{#if config.tacticalOverlay.projectRulerOnPlane}}checked{{/if}}><span>Rulers</span></label>
               <label class="stagecraft-check-pill"><input type="checkbox" data-path="tacticalOverlay.projectTemplatesOnPlane" {{#if config.tacticalOverlay.projectTemplatesOnPlane}}checked{{/if}}><span>Templates</span></label>
             </div>
+            <div class="stagecraft-slider-line" title="Horizontal / lateral movement speed">
+              <label for="sc-nav-speed-x">H-Speed</label>
+              <input type="range" id="sc-nav-speed-x" data-path="navigation.moveSpeedX" min="0.1" max="2.5" step="0.05" value="{{config.navigation.moveSpeedX}}">
+              <output class="stagecraft-range-val" for="sc-nav-speed-x">{{config.navigation.moveSpeedX}}×</output>
+            </div>
+            <div class="stagecraft-slider-line" title="Vertical / depth movement speed toward and away from horizon">
+              <label for="sc-nav-speed-y">V-Speed</label>
+              <input type="range" id="sc-nav-speed-y" data-path="navigation.moveSpeedY" min="0.1" max="2.5" step="0.05" value="{{config.navigation.moveSpeedY}}">
+              <output class="stagecraft-range-val" for="sc-nav-speed-y">{{config.navigation.moveSpeedY}}×</output>
+            </div>
             <div class="stagecraft-slider-line">
               <label for="sc-grid-op">Grid α</label>
               <input type="range" id="sc-grid-op" data-path="tacticalOverlay.gridOpacity" min="0.05" max="0.85" step="0.05" value="{{config.tacticalOverlay.gridOpacity}}">
@@ -500,6 +510,7 @@
             <button type="button" class="stagecraft-btn" data-action="testFlip" title="Test card flip on selected token">Flip</button>
             <button type="button" class="stagecraft-btn" data-action="testProne" title="Toggle prone flatten on selected token">Prone</button>
             <button type="button" class="stagecraft-btn" data-action="testFade" title="Test fade-in on selected token">Fade</button>
+            <button type="button" class="stagecraft-btn stagecraft-btn-accent" data-action="openPresetDesigner" title="Open Token Animation Preset Designer & Patreon Code Installer"><i class="fa-solid fa-film" aria-hidden="true"></i><span>Presets</span></button>
           </div>
         </div>
       </div>

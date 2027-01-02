@@ -1,5 +1,3 @@
-// desktop image drop onto #board -> photo floor, occlusion png, or instant cutout actor
-
 import { DEFAULT_UPLOAD_FOLDER, EDITOR_MODES, MODULE_ID } from "../core/constants.mjs";
 import {
   createDefaultOcclusionMask,
@@ -7,7 +5,7 @@ import {
   getSceneConfig,
   saveSceneConfig
 } from "../core/scene-data.mjs";
-import { getDialogV2, getSceneRect, uploadImageFile } from "../core/foundry-compat.mjs";
+import { clientToCanvasCoords, getDialogV2, getSceneRect, uploadImageFile } from "../core/foundry-compat.mjs";
 import { compilePlanes, resolveTokenPlane } from "../math/plane-solver.mjs";
 
 const IMAGE_MIME_RE = /^image\/(png|jpeg|jpg|webp|gif|avif|svg\+xml)$/i;
@@ -15,19 +13,6 @@ const IMAGE_EXT_RE = /\.(png|jpe?g|webp|gif|avif|svg)$/i;
 
 function isImageFile(file) {
   return Boolean(file && (IMAGE_MIME_RE.test(file.type || "") || IMAGE_EXT_RE.test(file.name || "")));
-}
-
-function clientToCanvasPoint(clientX, clientY) {
-  if (typeof canvas?.canvasCoordinatesFromClient === "function") {
-    return canvas.canvasCoordinatesFromClient({ x: clientX, y: clientY });
-  }
-  if (canvas?.stage?.worldTransform) {
-    const rect = canvas.app?.view?.getBoundingClientRect?.() ?? { left: 0, top: 0 };
-    const local = canvas.stage.worldTransform.applyInverse(new PIXI.Point(clientX - rect.left, clientY - rect.top));
-    return { x: local.x, y: local.y };
-  }
-  const sr = getSceneRect();
-  return { x: sr.x + sr.width * 0.5, y: sr.y + sr.height * 0.5 };
 }
 
 function measureImageDimensions(src) {
@@ -40,7 +25,6 @@ function measureImageDimensions(src) {
 }
 
 function getDefaultActorType() {
-  // grab whatever actor type the active rpg system actually supports
   const types = game?.system?.documentTypes?.Actor;
   const list = Array.isArray(types) ? types : (types && typeof types === "object" ? Object.keys(types) : []);
   if (list.includes("npc")) return "npc";
@@ -173,13 +157,13 @@ export class StageDragDropHandler {
     event.stopPropagation();
 
     const file = files[0];
-    const dropPoint = clientToCanvasPoint(event.clientX, event.clientY);
+    const dropPoint = clientToCanvasCoords(event.clientX, event.clientY);
 
     let uploadedPath = null;
     try {
       uploadedPath = await uploadImageFile(file, DEFAULT_UPLOAD_FOLDER, "data");
     } catch (err) {
-      console.error("[stagecraft-25d] upload ate shit:", err);
+      console.error("[stagecraft-25d] Upload failed:", err);
       ui?.notifications?.error(`Upload failed: ${err?.message ?? err}`);
       return;
     }

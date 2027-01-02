@@ -1,5 +1,3 @@
-// projects floor grids, rulers, minimap shapes & foundry templates onto the perspective plane
-
 import { getTacticalMarkers } from "../core/scene-data.mjs";
 import { getSceneRect } from "../core/foundry-compat.mjs";
 import { clipInfiniteLineToConvexPolygon } from "../math/homography.mjs";
@@ -162,7 +160,6 @@ export class TacticalProjector {
     if (!this.layer || !this.stage?.config?.enabled) return;
     if (!this.stage.config.tacticalOverlay?.projectRulerOnPlane) return;
 
-    // dirty-check waypoints so we don't spawn PIXI.Text every single frame
     const waypoints = canvas?.controls?.ruler?.waypoints ?? canvas?.controls?.ruler?.path ?? [];
     let sig = "";
     for (let i = 0; i < waypoints.length; i++) sig += `${Math.round(waypoints[i].x)},${Math.round(waypoints[i].y)};`;
@@ -243,7 +240,6 @@ export class TacticalProjector {
         continue;
       }
 
-      // dim flat template so it doesn't double-render over the projected one
       if (tpl.template) tpl.template.alpha = 0.14;
       this._renderProjectedShape(this._markersGfx, {
         shape: shapeMap[doc.t] ?? "circle",

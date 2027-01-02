@@ -198,7 +198,9 @@ export function createDefaultSceneConfig(rect = null) {
     navigation: {
       perspectiveKeys: true,
       clampToPlane: true,
-      snapToPerspectiveGrid: false
+      snapToPerspectiveGrid: false,
+      moveSpeedX: 0.6,
+      moveSpeedY: 0.5
     }
   };
 }
@@ -218,6 +220,10 @@ export function createDefaultTokenFlags() {
     floatAmplitude: 10,
     floatSpeed: 1.4,
     fadeAnimation: "auto",
+    idlePreset: "",
+    movePreset: "",
+    damagePreset: "",
+    selectPreset: "",
     castShadow: true,
     castReflection: true,
     forceProne: false
@@ -234,7 +240,6 @@ export function getSceneConfig(scene = globalThis.canvas?.scene) {
 
   const merged = mergeObjectSafe(defaults, deepCloneSafe(saved), { inplace: false });
 
-  // re-hydrate array items so old saves don't explode on missing keys
   merged.planes = Array.isArray(merged.planes) && merged.planes.length > 0
     ? merged.planes.map((p) => createDefaultPlane(rect, p))
     : [createDefaultPlane(rect, { id: "plane-main", name: "Main Floor" })];

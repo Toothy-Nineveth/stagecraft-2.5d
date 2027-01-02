@@ -28,3 +28,7 @@ New-Item -ItemType SymbolicLink -Path "$env:LOCALAPPDATA\FoundryVTT\Data\modules
 ```
 
 </details>
+
+## License
+
+Released under the [MIT License](LICENSE).

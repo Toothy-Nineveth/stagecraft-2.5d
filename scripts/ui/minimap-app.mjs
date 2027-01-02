@@ -1,3 +1,4 @@
+import { FLAG_TACTICAL_MARKERS, MODULE_ID } from "../core/constants.mjs";
 import {
   computeMapRatioGridSize,
   createDefaultTacticalMarker,
@@ -101,6 +102,7 @@ export class StagecraftMinimapApp extends HandlebarsApplicationMixin(Application
     this._renderAbort = null;
     this._sizedSceneId = null;
     this._wheelSaveTimer = null;
+    this._wheelMarkers = null;
   }
 
   async _prepareContext(options) {
@@ -203,6 +205,7 @@ export class StagecraftMinimapApp extends HandlebarsApplicationMixin(Application
 
   async _onClose(options) {
     clearTimeout(this._wheelSaveTimer);
+    this._wheelMarkers = null;
     this._renderAbort?.abort();
     this._renderAbort = null;
     this._stopLoop();
@@ -368,7 +371,10 @@ export class StagecraftMinimapApp extends HandlebarsApplicationMixin(Application
 
   _getCurrentMarkers() {
     if (this._markerDrag?.list) return this._markerDrag.list;
-    return this.controller.markerController?.getMarkersForRender?.() ?? getTacticalMarkers(canvas?.scene);
+    if (this._wheelMarkers) return this._wheelMarkers;
+    if (this.controller.markerController?.transientMarkers) return this.controller.markerController.transientMarkers;
+    const raw = canvas?.scene?.getFlag?.(MODULE_ID, FLAG_TACTICAL_MARKERS);
+    return Array.isArray(raw) ? raw : [];
   }
 
   _findMarkerHandleAtPixel(px, py, plane) {
@@ -597,20 +603,25 @@ export class StagecraftMinimapApp extends HandlebarsApplicationMixin(Application
     if (!hit) return;
 
     event.preventDefault();
-    const list = deepCloneSafe(getTacticalMarkers(canvas?.scene));
+    const list = this._wheelMarkers ?? deepCloneSafe(getTacticalMarkers(canvas?.scene));
     const target = list.find((m) => m.id === hit.marker.id);
     if (!target) return;
 
     const step = event.shiftKey ? 5 : 15;
     const dir = event.deltaY > 0 ? 1 : -1;
     target.angleDeg = Math.round((((Number(target.angleDeg) || 0) + dir * step) % 360 + 360) % 360);
+    this._wheelMarkers = list;
     this.controller.stageRenderer.tacticalProjector?.setLiveMinimapPreviewMarker(target);
 
     clearTimeout(this._wheelSaveTimer);
     this._wheelSaveTimer = setTimeout(async () => {
+      const toSave = this._wheelMarkers;
+      this._wheelMarkers = null;
       this.controller.stageRenderer.tacticalProjector?.setLiveMinimapPreviewMarker(null);
-      await saveTacticalMarkers(list, canvas?.scene);
-      this.controller.stageRenderer.tacticalProjector?.refresh();
+      if (toSave) {
+        await saveTacticalMarkers(toSave, canvas?.scene);
+        this.controller.stageRenderer.tacticalProjector?.refresh();
+      }
     }, 160);
   }
 
@@ -745,7 +756,7 @@ export class StagecraftMinimapApp extends HandlebarsApplicationMixin(Application
       }
     }
 
-    const config = getSceneConfig(canvas?.scene);
+    const config = this.controller.stageRenderer?.config ?? getSceneConfig(canvas?.scene);
     ctx.save();
     ctx.setLineDash([5 * dpr, 4 * dpr]);
     for (const m of config.occlusionMasks ?? []) {

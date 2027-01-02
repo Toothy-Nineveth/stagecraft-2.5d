@@ -1,6 +1,4 @@
-// DO NOT mount raw PIXI.Container into canvas.primary or foundry turns the whole scene gray lmao
-// stage sits safely in canvas.environment between primary & effects; editor lives on canvas.controls
-
+// Mount 2.5D stage inside canvas.environment between primary and effects; never add raw containers to canvas.primary.
 import { getSceneConfig } from "../core/scene-data.mjs";
 import { getSceneBackgroundSprite, getSceneRect, loadTextureSafe } from "../core/foundry-compat.mjs";
 import { assignExactDepthOrder, compilePlanes, computeDepthSortKey, resolveTokenPlane } from "../math/plane-solver.mjs";
@@ -59,10 +57,9 @@ export class StageRenderer {
       this._mountEditorOverlay();
       this._mounted = true;
 
-      // zero overhead on normal 2d scenes
       if (this.config.enabled) await this._activateStage(mySeq);
     } catch (err) {
-      console.error("[stagecraft-25d] mount blew up, rolling back:", err);
+      console.error("[stagecraft-25d] Stage mount failed:", err);
       this.unmount();
     }
   }
@@ -81,7 +78,6 @@ export class StageRenderer {
   }
 
   _mountEditorOverlay() {
-    // controls layer sits above fog/lighting/tokens so handles never go blind
     const host = canvas?.controls ?? canvas?.interface ?? canvas?.stage;
     if (!host || typeof host.addChild !== "function") return;
 
@@ -387,7 +383,6 @@ export class StageRenderer {
     const container = new PIXI.Container();
     container.eventMode = "none";
 
-    // match PrimarySpriteMesh dims + mirror flags pixel-for-pixel
     const cropSprite = new PIXI.Sprite(bgSprite.texture);
     cropSprite.position.set(bgSprite.x, bgSprite.y);
     cropSprite.anchor.set(bgSprite.anchor?.x ?? 0.5, bgSprite.anchor?.y ?? 0.5);
@@ -708,7 +703,6 @@ export class StageRenderer {
         }
       }
 
-      // live ghost standee while dragging tokens or ctrl+scrolling elevation
       const previews = canvas?.tokens?.preview?.children;
       if (previews?.length) {
         const seen = new Set();
@@ -770,10 +764,10 @@ export class StageRenderer {
       this.tacticalProjector?.tick();
       this._errorCount = 0;
     } catch (err) {
-      // circuit breaker: 5 strikes and we bail before freezing the canvas
-      if (++this._errorCount <= 3) console.error("[stagecraft-25d] tick ate shit:", err);
+      // Bail after repeated tick errors so a broken scene never freezes Foundry's render loop.
+      if (++this._errorCount <= 3) console.error("[stagecraft-25d] Stage tick error:", err);
       if (this._errorCount >= 5) {
-        console.error("[stagecraft-25d] nuking stage so foundry stays alive");
+        console.error("[stagecraft-25d] Disabling 2.5D stage after repeated tick errors.");
         this._deactivateStage();
       }
     }
